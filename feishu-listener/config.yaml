@@ -9,6 +9,15 @@ storage:
   matched_raw_mode: full
 
 routes:
+  # 字段变更只按 event_type 匹配，不占用记录变更路由。
+  - name: bitable-field-changed-to-parser
+    enabled: true
+    dispatch_enabled: true
+    event_type: drive.file.bitable_field_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    n8n_webhook_url: http://feishu-field-parser:8020/api/field-events
+    max_attempts: 2
+    timeout_seconds: 20
   - name: invoice-bitable-record-changed # 发票识别
     enabled: true
     dispatch_enabled: true

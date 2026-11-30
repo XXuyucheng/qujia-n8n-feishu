@@ -832,12 +832,23 @@ def api_meta_versions(table_key: str) -> Dict[str, Any]:
     return {"table_key": table_key, "versions": versions}
 
 
+def unwrap_field_event(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if "schema" not in payload and "event" not in payload and isinstance(payload.get("body"), dict):
+        payload = payload["body"]
+    event = payload.get("event")
+    if isinstance(event, dict):
+        raw = event.get("raw")
+        if isinstance(raw, dict) and (
+            isinstance(raw.get("event"), dict) or isinstance(raw.get("header"), dict)
+        ):
+            return raw
+    return payload
+
+
 @app.post("/api/field-events")
 def api_field_events(payload: Dict[str, Any]) -> Dict[str, Any]:
     service = _require_sync_service()
-    if "schema" not in payload and "event" not in payload and isinstance(payload.get("body"), dict):
-        payload = payload["body"]
-    return service.handle_field_changed_event(payload)
+    return service.handle_field_changed_event(unwrap_field_event(payload))
 
 
 @app.post("/api/parse-queue")

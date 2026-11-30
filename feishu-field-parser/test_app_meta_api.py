@@ -111,6 +111,35 @@ class AppMetaApiTests(unittest.TestCase):
         self.assertEqual(event_resp.status_code, 200)
         self.assertIn(event_resp.json()["table_key"], {"flow_records"})
 
+    def test_field_event_accepts_listener_envelope(self):
+        table_id = app_module.get_table_config("invoice_applications")["table_id"]
+        self.client_api.list_fields.return_value = [
+            {"field_id": "fldProbe", "field_name": "探测", "type": 1}
+        ]
+        response = self.http.post(
+            "/api/field-events",
+            json={
+                "route_name": "bitable-field-changed-to-parser",
+                "event": {
+                    "event_type": "drive.file.bitable_field_changed_v1",
+                    "resource": {"table_id": table_id},
+                    "raw": {
+                        "header": {
+                            "event_id": "evt_listener_1",
+                            "event_type": "drive.file.bitable_field_changed_v1",
+                        },
+                        "event": {
+                            "table_id": table_id,
+                            "action_list": [{"action": "field_added"}],
+                        },
+                    },
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["table_key"], "invoice_applications")
+        self.assertFalse(response.json().get("ignored"))
+
     def test_parse_queue_endpoints(self):
         enqueued = self.http.post(
             "/api/parse-queue",

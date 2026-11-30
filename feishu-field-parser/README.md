@@ -207,21 +207,13 @@ return [{
 
 ## 字段变更事件
 
-结论：**未接通**。本机这次升级没有改开发者后台，也没有改 `feishu-listener` 或公网 Webhook。定时拉取仍然是兜底。`POST /api/field-events` 可以单测和手工触发。
+结论：**已接通**。2026-11-30 实测，监听器能收到 `drive.file.bitable_field_changed_v1`，并转发到解析服务。删除一张临时探测列后，发票申请表写出 `source=event` 的新版本，字段数回到删除前。字段新增事件大约晚两分钟才到；若列已经删掉，这次拉取会判定无变化。定时拉取仍然是兜底。
 
-核对清单（做完再改接线，不要先改监听路由）：
+监听器路由 `bitable-field-changed-to-parser` 只匹配这个 `event_type`，转发到 `http://feishu-field-parser:8020/api/field-events`，不占用记录变更路由。
 
-| 步骤 | 状态 |
-| --- | --- |
-| 开发者后台添加并发布 `drive.file.bitable_field_changed_v1` | 未做 |
-| 开通列出字段和订阅所需权限（`base:field:read` 或 `bitable:app`；应用身份订阅时同时要有应用身份和用户身份的 `bitable:app` 或 `drive:drive`） | 未做 |
-| 应用是被监测多维表格的管理员 | 未做 |
-| 按 Base 调用订阅，`file_type=bitable`，非文件夹不传 `event_type` | 未做 |
-| 实测长连接能否收到该事件 | 未做 |
-| 若长连接可用，再给 listener 增加只匹配该 `event_type` 的路由，转发到 `http://feishu-field-parser:8020/api/field-events` | 未做 |
-| 若只有 Webhook 可用，再为本服务增加带 challenge 验签的入口 | 未做 |
+SDK 里 `register_p2_drive_file_bitable_field_changed_v1` 和 `register_p2_customized_event` 是同一种处理器，不能同时注册。现用官方方法。
 
-现有 listener 只注册了 `drive.file.bitable_record_changed_v1`。字段变更是另一种 `event_type`，以后若接线，不要占用记录变更路由。文档：https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/bitable_field_changed?lang=zh-CN
+文档：https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/bitable_field_changed?lang=zh-CN
 
 ## 以后快照写入器怎么接
 

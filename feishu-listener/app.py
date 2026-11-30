@@ -1940,6 +1940,7 @@ def build_lark_event_handler() -> Any:
         process_event(data)
 
     builder = lark.EventDispatcherHandler.builder(verification_token, encrypt_key)
+    builder = builder.register_p2_drive_file_bitable_field_changed_v1(handle_custom_event)
     builder = builder.register_p2_customized_event(
         "drive.file.bitable_record_changed_v1",
         handle_custom_event,
