@@ -1,3 +1,5 @@
+# 表注册表。每张表可选 app_token；不写时回退环境变量 FEISHU_BASE_ID。
+# 程序不会回写 fields。日常字段变更走服务内同步，不要把真实 token 提交到笔记里。
 tables:
   income_records:
     name: 业务收入记录

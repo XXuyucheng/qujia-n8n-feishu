@@ -1,12 +1,16 @@
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
+_TEST_DATA_DIR = tempfile.TemporaryDirectory()
 os.environ.setdefault(
     "FIELD_PARSER_CONFIG_PATH",
     str(Path(__file__).resolve().parent / "config.yaml"),
 )
+os.environ["FIELD_PARSER_DATA_DIR"] = _TEST_DATA_DIR.name
+os.environ["FIELD_PARSER_SYNC_ENABLED"] = "false"
 
 from app import (
     SAMPLE_INPUT,

@@ -83,10 +83,17 @@ services:
       - "8020:8020"
     volumes:
       - ./feishu-field-parser/config.yaml:/app/config.yaml:ro
+      - ./feishu-field-parser/data:/app/data
     environment:
       - TZ=Asia/Shanghai
       - FIELD_PARSER_CONFIG_PATH=/app/config.yaml
+      - FIELD_PARSER_DATA_DIR=/app/data
       - FIELD_PARSER_PORT=8020
+      - FIELD_PARSER_SYNC_ENABLED=${FIELD_PARSER_SYNC_ENABLED:-true}
+      - FIELD_PARSER_SYNC_INTERVAL_SECONDS=${FIELD_PARSER_SYNC_INTERVAL_SECONDS:-600}
+      - FEISHU_APP_ID=${FEISHU_APP_ID}
+      - FEISHU_APP_SECRET=${FEISHU_APP_SECRET}
+      - FEISHU_BASE_ID=${FEISHU_BASE_ID:-}
       - LOG_LEVEL=INFO
     restart: unless-stopped
 

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Merge Feishu field meta JSON into config.yaml."""
+"""紧急把导出的 fields JSON 合并进 config.yaml。
+
+本脚本仍可用于离线备份，或在服务还没有就绪版本时准备引导数据。
+常规同步改走解析服务内的定时拉取与字段变更事件，不要再把它当日常路径。
+"""
 
 import json
 import sys

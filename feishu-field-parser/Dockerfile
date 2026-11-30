@@ -9,9 +9,13 @@ COPY requirements.txt .
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com/debian-security|g' \
       /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
  && sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com/debian-security|g' \
-      /etc/apt/sources.list 2>/dev/null || true
+      /etc/apt/sources.list 2>/dev/null || true \
+ && pip install --no-cache-dir -r requirements.txt \
+    -i https://pypi.tuna.tsinghua.edu.cn/simple
 
-COPY app.py .
+COPY app.py meta_normalize.py meta_store.py parse_queue.py table_registry.py \
+     feishu_meta_client.py sync_service.py ./
+COPY config.yaml .
 
 EXPOSE 8020
 
