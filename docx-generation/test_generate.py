@@ -46,6 +46,14 @@ class GenerateApiTests(unittest.TestCase):
             output_filename("子目录/旅行社合同模板.docx", {}),
             "杭州趣加旅行社服务有限公司.docx",
         )
+        self.assertEqual(
+            output_filename("富阳桐桢合同模板.docx", {"订单号": "26087858"}),
+            "杭州富阳桐桢体育赛事策划工作室26087858.docx",
+        )
+        self.assertEqual(
+            output_filename("杭州市楷禾合同模板.docx", {"订单号": "26087858"}),
+            "杭州市钱塘区楷禾活动策划工作室26087858.docx",
+        )
         (self.root / "富阳途臻合同模板.docx").write_bytes(build_sample_docx())
         resp = self.client.post(
             "/api/generate",
