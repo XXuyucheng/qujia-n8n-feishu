@@ -1,33 +1,122 @@
-# Feishu Field Parser
+# 飞书字段解析服务
 
-飞书多维表格字段内容解析工具：把飞书事件里的 `field_id` / `field_value` 数组，结合已就绪的字段元数据，解析为以字段名为 key 的可读对象或文本。`config.yaml` 是表注册表和首次引导；一旦某张表有就绪版本，解析以 `data/parser_state.sqlite` 里的版本为准。
+这个服务做两件事：记住每张多维表格现在有哪些列，再把飞书事件里的 `field_id` / `field_value` 翻译成字段名和能看懂的内容。
 
-## 启动
+删除留档仍调用原来的 `POST /api/parse`。本服务不保存业务快照，也不把拉到的字段写回 `config.yaml`。
+
+## 它在链路里的位置
+
+飞书把两类变化都推给 `feishu-listener` 的长连接。监听器按事件类型分开转发：
+
+```mermaid
+flowchart LR
+  feishu[飞书多维表格]
+  listener[feishu-listener]
+  parser[字段解析服务 :8020]
+  n8n[n8n]
+  db[(data/parser_state.sqlite)]
+
+  feishu -->|列被增删改| listener
+  feishu -->|记录被增删改| listener
+  listener -->|字段变更| parser
+  listener -->|记录变更| n8n
+  n8n -->|解析删除前的内容| parser
+  parser -->|定时去拉最新列| feishu
+  parser --> db
+```
+
+字段变更走监听器里的路由 `bitable-field-changed-to-parser`，只匹配 `drive.file.bitable_field_changed_v1`，转发到 `http://feishu-field-parser:8020/api/field-events`。记录变更仍走原来的路由，两边互不影响。
+
+2026-11-30 在发票申请表上测过：删掉一列临时字段后，监听器收到删除事件并转发成功，这张表写出一份来源为 `event` 的新字段名单。新增列的事件可能晚一两分钟才到。列如果已经删掉，再收到新增事件时，拉下来的名单和当前名单一样，就不会再写一版。
+
+## 字段名单放在哪里
+
+每张表的「有哪些列、什么类型、选项叫什么、日期怎么显示」叫字段名单。解析时靠它把 `fld...` 对上「策划师」「开票金额」这种名字。
+
+名单有两个存放处：
+
+| 存放处 | 作用 |
+| --- | --- |
+| `config.yaml` | 第一次启动时的表清单和字段引导。服务把它导入 SQLite 之后，以 SQLite 为准 |
+| `data/parser_state.sqlite` 的 `tracked_table` | 当前要跟踪哪些表。调试页改的是这里 |
+| 同文件的 `field_meta_version` | 每张表的字段名单。解析用最新一版状态为 `ready` 的 |
+
+服务启动时，YAML 里还没登记过的表会插入为启用。这张表如果还没有就绪版，就把 YAML 里的 `fields` 导入成第 1 版，来源记为 `yaml`。之后再拉到新名单，解析就用 SQLite 里的版本。程序不会把飞书上的列写回 YAML。在调试页移除的表会留下一条记录，重启时不会再从 YAML 自动加回来。
+
+飞书官方接口返回的字段是下划线命名。入库前会转成解析器原来用的驼峰命名，例如 `field_id` 变成 `id`，日期格式和公式类型也会对齐。
+
+## 名单什么时候更新
+
+有两条更新路，最后都是「把这张表的列完整拉一遍，再和当前就绪版比较」：
+
+1. **定时拉取**，默认每 600 秒一次，环境变量 `FIELD_PARSER_SYNC_INTERVAL_SECONDS` 可改。这是兜底，事件晚到或漏掉时靠它补上。
+2. **字段变更事件**。有人在飞书里增删改列时，监听器把事件转过来。服务只把事件当成「这张表该重新拉一次」的信号，不会按事件里的前后差异去打补丁。
+
+比较结果：
+
+- 列没有变化：保持当前就绪版，不新开一版。
+- 列有变化：先记一版 `updating`，拉完并转换成功后标成 `ready`。这一版的来源是 `scheduled_pull` 或 `event`。
+- 拉取失败：这一版标成 `failed`。上一版 `ready` 还在，解析继续用它。定时循环会再试失败的表。某张表失败不影响其它表。
+- 事件里的 `table_id` 不在启用名单里：忽略，并返回 `unknown_table`。停用的表也是这样。
+
+同一张表如果已经有一版正在 `updating`，不会再平行开一版。
+
+调试页 `GET /ui` 上方管理跟踪的表，解析下拉框只列出启用的表，并显示 `version N · 状态`。`GET /api/meta` 能看到每张启用的表当前用的是哪一版、从哪来的。
+
+## 一次解析怎么走
+
+调用方把一张表和一组 `field_id` / `field_value` 交给 `POST /api/parse`。服务找出这张表最新的 `ready` 名单，把值译成字段名对象；`format=text` 时再拼成可写入多行文本的几行字。
+
+更新进行中时，默认仍用上一份 `ready` 立刻解析。删除留档就是这种用法，请求里不要带 `enqueue_if_updating`。
+
+请求带上 `enqueue_if_updating=true`，并且这张表正处于 `updating`，服务先不解析，把原始记录放进 SQLite 队列表 `snapshot_parse_queue`，HTTP 返回 202。名单变为 `ready` 后，服务把这张表的待处理记录解析出来。失败的条目留在队列里并增加重试次数，不会删掉。
+
+队列排空后的默认去向是打一条日志，不写业务库。以后若要落快照，换掉这个写出步骤即可，版本闸门和队列不用改。
+
+一张表从来没有过 `ready` 版时，解析退回 YAML 里的 `fields`。这时结果里 `field_meta_version` 为 `null`，`meta_status` 为 `yaml_fallback`。
+
+## 代码、配置和数据各放哪
+
+| 内容 | 位置 | 改完怎么生效 |
+| --- | --- | --- |
+| Python 代码 | 打进镜像 | 在仓库根目录 `docker compose build feishu-field-parser && docker compose up -d feishu-field-parser` |
+| 首次引导 `config.yaml` | 只读挂进容器 | 改文件后重启该容器。已经导入或已经移除的表不会被这次修改覆盖 |
+| 跟踪名单、字段名单和队列 | `feishu-field-parser/data/parser_state.sqlite` | 可写卷，已在 `.gitignore` 里。调试页直接改跟踪名单 |
+| 字段变更转发 | `feishu-listener/config.yaml` 的 `bitable-field-changed-to-parser` | 监听器每次处理事件都会重读配置，改路由不用重建监听器镜像 |
+
+监听器要能收到字段事件，镜像里必须注册 `register_p2_drive_file_bitable_field_changed_v1`。不要再同时用自定义事件方式注册同一个类型，SDK 会报处理器重复并让长连接起不来。监听器代码同样打进镜像，改 `feishu-listener/app.py` 后要单独重建 `feishu-listener`。
+
+没有 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 时，已有名单仍可解析，调试页仍可停用或移除。加入新表、读取 Base 里的数据表、以及同步接口返回 503，响应里不含密钥。定时拉取也不会跑。
+
+## 启动和查看
 
 ```bash
 docker compose up -d feishu-field-parser
 ```
 
-国内构建若出现 `load metadata for docker.io/library/python:3.12-slim` 超时，项目已默认使用镜像站 `docker.1ms.run`；也可在 `.env` 中设置 `FEISHU_FIELD_PARSER_BASE_IMAGE` 覆盖。
+国内拉 `python:3.12-slim` 超时时，构建默认走镜像站 `docker.1ms.run`，也可用环境变量 `FEISHU_FIELD_PARSER_BASE_IMAGE` 覆盖。
 
-本地 UI：
+本机调试页：
 
 ```text
 http://localhost:8020/ui
 ```
 
-健康检查与同步：
+健康检查：
 
 ```bash
 curl http://localhost:8020/health
-curl http://localhost:8020/api/meta
-curl -X POST http://localhost:8020/api/meta/sync
-curl -X POST http://localhost:8020/api/parse \
-  -H 'Content-Type: application/json' \
-  -d '{"table_key":"income_records","records":[]}'
 ```
 
-没有 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 时，解析仍可用，`POST /api/meta/sync` 返回 503，错误信息里不会带密钥。定时拉取默认开启，间隔 `FIELD_PARSER_SYNC_INTERVAL_SECONDS`（默认 600 秒），作为字段变更事件的兜底。
+ECS 上同样是 8020。不要把这个端口对公网开放。在自己的电脑上做 SSH 转发，隧道保持开着，再用本机浏览器打开。本机 8020 已被占用时，把本地端口改成 18020：
+
+```bash
+ssh -L 18020:127.0.0.1:8020 ubuntu@ECS公网IP
+```
+
+```text
+http://localhost:18020/ui
+```
 
 本地不走 Docker：
 
@@ -40,13 +129,18 @@ FIELD_PARSER_SYNC_ENABLED=false \
 .venv/bin/python app.py
 ```
 
-## 配置
+## 管理要跟踪的表
 
-配置文件为 `feishu-field-parser/config.yaml`，在 Docker Compose 中只读挂载到 `/app/config.yaml`。版本库写到可写卷 `feishu-field-parser/data/`。`tables.<key>` 含 `name`、`table_id`、可选 `app_token`，以及作为引导的 `fields`。未写 `app_token` 时回退到环境变量 `FEISHU_BASE_ID`。程序不会把拉到的 fields 写回这份 YAML。
+打开调试页 `GET /ui`。上方的「跟踪的表」可以：
 
-业务收入记录在 `feishu-listener` 里没有对应路由，不能假定它和另外四张表是同一个 Base。缺 token 或拉错 Base 时，只把该表记为 `failed`，其它表继续。
+- 读取默认 Base 里的数据表，勾选并填写 `table_key` 后加入。加入后马上拉一次字段名单。
+- 手工填写名称、`table_key`、`table_id`。另一个 Base 可以填它的 token，页面不会再把 token 显示出来。
+- 停用：不再定时拉取，字段变更也忽略。已有名单仍可解析，避免误伤删除留档。解析下拉框不再列出它。
+- 移除：解析和事件都不再认识这张表。字段名单的历史版本还留在 SQLite 里。
 
-新增表格时，在 `tables` 下添加一个 key：
+同一 Base 里新加的表，会被现有监听路由 `bitable-field-changed-to-parser` 覆盖。另一个 Base 只能靠定时拉取。
+
+`config.yaml` 仍然是第一次启动的引导。`tables.<key>` 需要 `name`、`table_id`，`app_token` 可以不写。不写时用环境变量 `FEISHU_BASE_ID`。`fields` 只作为第一版引导。日常加表、停用和移除都在调试页完成。
 
 ```yaml
 tables:
@@ -63,9 +157,7 @@ tables:
               name: 业务收入-定金
 ```
 
-解析器主要使用 `id`、`type`、`name`、`property.options` 和 `property.dateFormat`。其它飞书 meta 字段可以原样放入，解析器会忽略不需要的部分。
-
-当前已配置的表格 key：
+当前登记的表：
 
 | table_key | 表名 | table_id |
 | --- | --- | --- |
@@ -75,17 +167,17 @@ tables:
 | `expense_records` | 业务支出表 | tbl8jKSb6kHvKlCL |
 | `flow_records` | 流水表 | tblqObCmK0l85u9s |
 
-日常字段变更不要再靠手工导出。`scripts/merge_table_fields.py` 只留给紧急离线合并：把导出的 fields JSON 写入 YAML，作为还没有就绪版本时的引导数据。
+日常改列不用再手工导出。`scripts/merge_table_fields.py` 只留给紧急情况：把一份导出的 fields JSON 合并进 YAML，给还没有就绪版的表当引导数据。
 
-## API
+## 接口
 
-列出表格：
+列出表，含当前版本和状态：
 
 ```bash
 curl http://localhost:8020/api/tables
 ```
 
-解析字段数组（按 `table_key`）：
+按 `table_key` 解析：
 
 ```bash
 curl -X POST http://localhost:8020/api/parse \
@@ -98,7 +190,7 @@ curl -X POST http://localhost:8020/api/parse \
   }'
 ```
 
-解析字段数组（按 `table_id`，适合 n8n 删除事件直接传 `table_id`）：
+按 `table_id` 解析。n8n 删除事件直接带表 ID 时用这个。两个都传时以 `table_key` 为准：
 
 ```bash
 curl -X POST http://localhost:8020/api/parse \
@@ -112,72 +204,52 @@ curl -X POST http://localhost:8020/api/parse \
   }'
 ```
 
-请求参数：
-
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `table_key` | 二选一 | 配置中的表格 key，如 `quote_records` |
-| `table_id` | 二选一 | 飞书表 ID，如 `tbl91gZyDPCLhlva`；与 `table_key` 同时传时优先 `table_key` |
-| `records` | 是 | `before_value` / `after_value` 数组，或 JS/JSON 字符串 |
+| `table_key` | 二选一 | 配置里的 key，如 `quote_records` |
+| `table_id` | 二选一 | 飞书表 ID |
+| `records` | 是 | `before_value` / `after_value` 数组，或一段 JSON/JS 字符串 |
 | `format` | 否 | `object`（默认）或 `text` |
-| `enqueue_if_updating` | 否 | 为 `true` 且该表正在更新元数据时，不解析草稿，把记录写入本地队列并返回 202 |
+| `enqueue_if_updating` | 否 | 为 `true` 且该表正在更新名单时，先入队并返回 202 |
 
-`format=object` 返回示例：
+`format=text` 的响应里多一个 `text`，适合写进飞书多行文本。响应还会带 `field_meta_version`、`meta_status`、`queued`。
 
-```json
-{
-  "table_key": "quote_records",
-  "table_name": "订单记录",
-  "object": {
-    "策划师": "阿铭",
-    "客户需求": "客户想做一日团建，约30人"
-  },
-  "warnings": [],
-  "field_meta_version": 1,
-  "meta_status": "ready",
-  "queued": false
-}
-```
+其它接口：
 
-`format=text` 额外返回 `text` 字段，适合直接写入飞书多行文本：
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/health` | 健康检查 |
+| GET | `/ui` | 调试页：管理跟踪表，并手动解析 |
+| GET | `/api/tracked-tables` | 跟踪名单，含停用的表。不返回 token |
+| POST | `/api/tracked-tables` | 加入一张表并立即拉名单。没有飞书凭据时返回 503，不写入 |
+| PATCH | `/api/tracked-tables/{table_key}` | 改名称或 `enabled` |
+| DELETE | `/api/tracked-tables/{table_key}` | 移除。历史字段版本保留 |
+| GET | `/api/feishu-tables` | 列出默认 Base 里的数据表，并标出哪些已经在跟踪 |
+| GET | `/api/meta` | 每张启用的表的就绪版本、状态、字段数、来源 |
+| GET | `/api/meta/versions?table_key=` | 这张表的历史版本摘要 |
+| POST | `/api/meta/sync` | 立即拉名单。正文可带 `table_key` 或 `table_id`，省略则拉全部已登记的表 |
+| POST | `/api/field-events` | 接字段变更事件。监听器会包一层 `{route_name, event}`，这里会拆开 |
+| POST | `/api/parse-queue` | 把原始 `records` 写入队列 |
+| GET | `/api/parse-queue?table_key=` | 看待处理和处理失败的条目 |
 
-```json
-{
-  "table_key": "quote_records",
-  "table_name": "订单记录",
-  "object": { "...": "..." },
-  "text": "策划师: 阿铭\n客户需求: 客户想做一日团建，约30人",
-  "warnings": [],
-  "field_meta_version": 1,
-  "meta_status": "ready",
-  "queued": false
-}
-```
+## 值会怎么翻译
 
-`records` 也可以传字符串形式的 JS/JSON 数组，方便从飞书日志或 n8n 里直接复制粘贴。
+- 空字符串变成 `null`。
+- JSON 字符串会先解开。
+- `{ "bus_type": [...], "data": [...] }` 取 `data` 里的实际值。
+- 文本字段取出纯文字，不再留下 `{type, text}`。
+- 单选、多选按选项 id 换成选项名称。
+- 日期按 `property.dateFormat` 格式化，例如 `yyyy/MM/dd` 只输出日期。
+- 人员优先用 `field_identity_value.users` 里的姓名，多人用逗号分隔。
+- 名单里没有的字段放进 `_unknown_fields`。`format=text` 时追加在末尾，形如 `[未配置字段] fldXXX: ...`。
 
-## 解析说明
+## 删除留档怎么接
 
-- 空字符串解析为 `null`。
-- JSON 字符串会自动解析。
-- `{ "bus_type": [...], "data": [...] }` 会优先取 `data` 的实际值。
-- 文本字段会提取 `[{"type":"text","text":"..."}]` 中的纯文本，不再输出 `{type, text}` 结构。
-- 单选/多选字段会根据 `property.options[].id` 转成选项名称。
-- 日期字段支持毫秒/秒时间戳、已有日期字符串，并按 `property.dateFormat` 格式化（如 `yyyy/MM/dd` 仅输出日期）。
-- 人员字段优先使用 `field_identity_value.users`，输出为姓名；多人用逗号分隔，如 `徐雅琪, 魏航杰`。
-- 未在 meta 中找到的字段会放在 `_unknown_fields`；`format=text` 时以 `[未配置字段] fldXXX: ...` 追加在末尾。
+记录删除仍由监听器转给 n8n，n8n 再来问本服务「删掉之前写了什么」：
 
-## n8n 删除留档工作流建议
-
-删除事件经 `feishu-listener` 转发后，可在 n8n 中按以下方式调用：
-
-1. **Code 节点**：从 `event.raw.event` 提取 `table_id` 与 `action_list[].before_value`。
-2. **HTTP Request 节点**：
-   - URL: `http://feishu-field-parser:8020/api/parse`
-   - Body: `{ "table_id": "...", "records": [...], "format": "text" }`
-3. **飞书写回**：将响应中的 `text` 写入备份表的「删除内容」字段。
-
-Code 节点提取示例：
+1. Code 节点从 `event.raw.event` 取出 `table_id` 和 `action_list[].before_value`。
+2. HTTP Request 调用 `http://feishu-field-parser:8020/api/parse`，正文是 `{ "table_id": "...", "records": [...], "format": "text" }`。
+3. 把响应里的 `text` 写入备份表的「删除内容」。
 
 ```javascript
 const event = $json.body?.event || $json.event || $json;
@@ -190,39 +262,15 @@ return [{
 }];
 ```
 
-注意：删除留档不传 `enqueue_if_updating`。表正在更新时，这次调用仍用上一份已就绪元数据即时解析。没有任何就绪版本时回退 YAML，`field_meta_version` 为 `null`，`meta_status` 为 `yaml_fallback`。
+这次调用不传 `enqueue_if_updating`。名单正在更新时，仍用上一份就绪名单马上译出文字。
 
-其它接口：
+## 以后要写快照时接哪里
 
-| 方法 | 路径 | 作用 |
-| --- | --- | --- |
-| GET | `/api/meta` | 每张表的就绪版本、状态、字段数、来源 |
-| GET | `/api/meta/versions?table_key=` | 历史版本摘要，不含密钥 |
-| POST | `/api/meta/sync` | 可选 `table_key` 或 `table_id`；省略则拉全部已注册表 |
-| POST | `/api/field-events` | 接收字段变更事件，或 listener 再包一层 `body` 的转发 |
-| POST | `/api/parse-queue` | 把原始 `records` 写入持久队列 |
-| GET | `/api/parse-queue?table_key=` | 查看 pending/failed 摘要 |
+本服务现在停在「译出可读内容」。译完的对象在 `POST /api/parse` 响应的 `object` 里，用的名单版本在 `field_meta_version` 里。
 
-无变化的拉取不进入更新闸门。拉取失败只把该表标为 `failed` 并保留队列，定时循环会再试。
+需要暂存的记录进本地表 `snapshot_parse_queue`。名单就绪后，`SyncService.drain_table` 调用 `ParsedSink.write_parsed(...)`。现在的 `LoggingParsedSink` 只写日志。以后的写入器沿用这个方法，把译出的对象、记录 ID、变更时间和名单版本写进当时定下的快照结构。
 
-## 字段变更事件
-
-结论：**已接通**。2026-11-30 实测，监听器能收到 `drive.file.bitable_field_changed_v1`，并转发到解析服务。删除一张临时探测列后，发票申请表写出 `source=event` 的新版本，字段数回到删除前。字段新增事件大约晚两分钟才到；若列已经删掉，这次拉取会判定无变化。定时拉取仍然是兜底。
-
-监听器路由 `bitable-field-changed-to-parser` 只匹配这个 `event_type`，转发到 `http://feishu-field-parser:8020/api/field-events`，不占用记录变更路由。
-
-SDK 里 `register_p2_drive_file_bitable_field_changed_v1` 和 `register_p2_customized_event` 是同一种处理器，不能同时注册。现用官方方法。
-
-文档：https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/bitable_field_changed?lang=zh-CN
-
-## 以后快照写入器怎么接
-
-本切片不写项目快照库。
-
-- `POST /api/parse` 的 `object` 是以字段名为键的可读值，`field_meta_version` 是这次用的元数据版本。
-- 更新期间要留待解析的记录：请求带 `enqueue_if_updating=true`，或调用 `POST /api/parse-queue`。数据进本地 SQLite 表 `snapshot_parse_queue`。
-- 该表元数据就绪后，`SyncService.drain_table` 调用 `ParsedSink.write_parsed(item, parsed, field_meta_version)`。默认实现是 `LoggingParsedSink`，只打日志。以后的写入器注入自己的 sink，把 `parsed["object"]`、`item.record_id`、`item.changed_at`、`item.changed_by` 和 `field_meta_version` 写进当时已确认的快照结构。
-- `FieldMetaStore` 和 `ParseQueue` 可以换成别的存储，方法名不变。是否改用 PostgreSQL 还没定，换存储时不要改闸门语义。
+`FieldMetaStore` 和 `ParseQueue` 可以换成别的存储，方法名保持不变。换存储时，`ready` / `updating` / `failed` 的含义保持现在这样。
 
 ## 测试
 
@@ -231,4 +279,6 @@ cd feishu-field-parser
 .venv/bin/python -m unittest discover -s . -p 'test_*.py' -v
 ```
 
-单测把 `FIELD_PARSER_SYNC_ENABLED` 设为 `false`，数据目录用临时目录，飞书客户端用假对象，不打真实 API。
+单测关闭定时拉取，数据放临时目录，飞书客户端用假对象，不访问真实接口。
+
+字段变更事件的官方说明：https://open.feishu.cn/document/server-docs/docs/drive-v1/event/list/bitable_field_changed?lang=zh-CN

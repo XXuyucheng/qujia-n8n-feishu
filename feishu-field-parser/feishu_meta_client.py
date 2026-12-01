@@ -26,6 +26,7 @@ def _to_dict(item: Any) -> Dict[str, Any]:
             "property",
             "ui_type",
             "is_primary",
+            "table_id",
         ):
             if hasattr(item, key):
                 value = getattr(item, key)
@@ -91,6 +92,38 @@ class FeishuMetaClient:
             data = response.data
             for item in data.items or []:
                 items.append(_to_dict(item))
+            if not getattr(data, "has_more", False):
+                break
+            page_token = getattr(data, "page_token", None)
+            if not page_token:
+                break
+        return items
+
+    def _build_list_tables_request(self, app_token: str, page_token: Optional[str]) -> Any:
+        from lark_oapi.api.bitable.v1 import ListAppTableRequest
+
+        builder = ListAppTableRequest.builder().app_token(app_token).page_size(100)
+        if page_token:
+            builder = builder.page_token(page_token)
+        return builder.build()
+
+    def list_tables(self, app_token: str) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        page_token = None
+        while True:
+            request = self._build_list_tables_request(app_token, page_token)
+            response = self._client().bitable.v1.app_table.list(request)
+            if not response.success():
+                raise FeishuMetaError(
+                    f"list tables failed code={response.code} msg={response.msg}"
+                )
+            data = response.data
+            for item in data.items or []:
+                raw = _to_dict(item)
+                table_id = str(raw.get("table_id") or "").strip()
+                if not table_id:
+                    continue
+                items.append({"table_id": table_id, "name": str(raw.get("name") or table_id)})
             if not getattr(data, "has_more", False):
                 break
             page_token = getattr(data, "page_token", None)

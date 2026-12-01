@@ -20,6 +20,7 @@ from meta_store import FieldMetaStore
 from parse_queue import ParseQueue
 from sync_service import SyncService
 from table_registry import load_table_registry
+from tracked_store import TrackedTableStore
 
 
 class AppMetaApiTests(unittest.TestCase):
@@ -42,7 +43,13 @@ class AppMetaApiTests(unittest.TestCase):
         self.queue = queue
 
     def tearDown(self):
-        app_module.set_runtime(store=None, queue=None, registry=None, sync_service=None)
+        app_module.set_runtime(
+            store=None,
+            queue=None,
+            registry=None,
+            sync_service=None,
+            tracked=None,
+        )
 
     def test_parse_remains_compatible_and_includes_version(self):
         response = self.http.post(
@@ -153,6 +160,145 @@ class AppMetaApiTests(unittest.TestCase):
         listed = self.http.get("/api/parse-queue", params={"table_key": "invoice_applications"})
         self.assertEqual(listed.status_code, 200)
         self.assertGreaterEqual(listed.json()["pending"], 1)
+
+
+class TrackedTableApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        db = Path(self.tmp.name) / "parser_state.sqlite"
+        store = FieldMetaStore(db)
+        queue = ParseQueue(db)
+        self.tracked = TrackedTableStore(db)
+        self.tracked.add("income_records", "业务收入记录", "tblIncome")
+        self.tracked.add("quote_records", "订单记录", "tblQuote")
+        store.import_bootstrap(
+            "income_records",
+            [
+                {
+                    "id": "fldw9sa0WQ",
+                    "type": 3,
+                    "name": "类型",
+                    "property": {"options": [{"id": "optgUHwD7r", "name": "业务收入-定金"}]},
+                }
+            ],
+        )
+        registry: dict = {}
+        app_module.set_runtime(
+            store=store,
+            queue=queue,
+            registry=registry,
+            tracked=self.tracked,
+            sync_service=None,
+        )
+        app_module.rebuild_enabled_registry()
+        self.client_api = MagicMock()
+        service = SyncService(
+            store=store,
+            queue=queue,
+            client=self.client_api,
+            registry=registry,
+            parse_func=app_module.parse_records,
+        )
+        app_module.set_runtime(sync_service=service)
+        self.http = TestClient(app_module.app)
+
+    def tearDown(self):
+        app_module.set_runtime(
+            store=None,
+            queue=None,
+            registry=None,
+            sync_service=None,
+            tracked=None,
+        )
+        self.tmp.cleanup()
+
+    def test_pause_skips_sync_but_parse_still_works(self):
+        paused = self.http.patch("/api/tracked-tables/quote_records", json={"enabled": False})
+        self.assertEqual(paused.status_code, 200)
+        self.assertFalse(paused.json()["table"]["enabled"])
+        self.assertNotIn("app_token", paused.json()["table"])
+
+        self.client_api.list_fields.return_value = [{"field_id": "fldA", "field_name": "A", "type": 1}]
+        synced = self.http.post("/api/meta/sync", json={})
+        self.assertEqual(synced.status_code, 200)
+        called_ids = [call.args[1] for call in self.client_api.list_fields.call_args_list]
+        self.assertIn("tblIncome", called_ids)
+        self.assertNotIn("tblQuote", called_ids)
+
+        parsed = self.http.post(
+            "/api/parse",
+            json={
+                "table_key": "quote_records",
+                "records": [{"field_id": "fldMissing", "field_value": "x"}],
+            },
+        )
+        self.assertEqual(parsed.status_code, 200)
+        dropdown = {item["key"] for item in self.http.get("/api/tables").json()["tables"]}
+        self.assertNotIn("quote_records", dropdown)
+        self.assertIn("income_records", dropdown)
+
+        ignored = self.http.post(
+            "/api/field-events",
+            json={"event": {"table_id": "tblQuote", "action_list": [{"action": "field_deleted"}]}},
+        )
+        self.assertEqual(ignored.status_code, 200)
+        self.assertTrue(ignored.json()["ignored"])
+        self.assertEqual(ignored.json()["reason"], "unknown_table")
+
+    def test_remove_hides_table_from_parse_and_yaml_does_not_restore_it(self):
+        removed = self.http.delete("/api/tracked-tables/quote_records")
+        self.assertEqual(removed.status_code, 200)
+        missing = self.http.post(
+            "/api/parse",
+            json={"table_key": "quote_records", "records": []},
+        )
+        self.assertEqual(missing.status_code, 404)
+        again = self.tracked.import_missing(
+            {"quote_records": {"name": "订单记录", "table_id": "tblQuote"}},
+            default_app_token="basTestDefault",
+        )
+        self.assertEqual(again, [])
+
+    def test_add_syncs_and_response_hides_token(self):
+        self.client_api.list_fields.return_value = [
+            {"field_id": "fldNew", "field_name": "新列", "type": 1}
+        ]
+        created = self.http.post(
+            "/api/tracked-tables",
+            json={
+                "table_key": "expense_records",
+                "name": "业务支出表",
+                "table_id": "tblExpense",
+                "app_token": "basShouldStayHidden",
+            },
+        )
+        self.assertEqual(created.status_code, 200)
+        body = created.json()
+        self.assertEqual(body["table"]["token_source"], "custom")
+        self.assertEqual(body["table"]["field_meta_version"], 1)
+        self.assertNotIn("basShouldStayHidden", str(body))
+        self.assertNotIn("app_token", body["table"])
+
+    def test_add_without_sync_service_does_not_write_row(self):
+        app_module.set_runtime(sync_service=None)
+        response = self.http.post(
+            "/api/tracked-tables",
+            json={"table_key": "flow_records", "name": "流水表", "table_id": "tblFlow"},
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNone(self.tracked.get("flow_records"))
+
+    def test_feishu_table_list_marks_tracked_rows(self):
+        self.client_api.list_tables.return_value = [
+            {"table_id": "tblIncome", "name": "业务收入记录"},
+            {"table_id": "tblOther", "name": "其他"},
+        ]
+        response = self.http.get("/api/feishu-tables")
+        self.assertEqual(response.status_code, 200)
+        rows = {item["table_id"]: item for item in response.json()["tables"]}
+        self.assertTrue(rows["tblIncome"]["tracked"])
+        self.assertFalse(rows["tblOther"]["tracked"])
+        self.assertNotIn("basTestDefault", response.text)
 
 
 if __name__ == "__main__":

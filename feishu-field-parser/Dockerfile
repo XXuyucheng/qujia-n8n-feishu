@@ -14,7 +14,7 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors
     -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 COPY app.py meta_normalize.py meta_store.py parse_queue.py table_registry.py \
-     feishu_meta_client.py sync_service.py ./
+     feishu_meta_client.py sync_service.py tracked_store.py ./
 COPY config.yaml .
 
 EXPOSE 8020

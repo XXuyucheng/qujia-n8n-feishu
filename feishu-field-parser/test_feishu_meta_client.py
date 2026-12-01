@@ -68,6 +68,41 @@ class FeishuMetaClientTests(unittest.TestCase):
         self.assertIn("99991663", str(ctx.exception))
         self.assertNotIn("super-secret-value", str(ctx.exception))
 
+    def test_list_tables_paginates_and_hides_token(self):
+        sdk_client = MagicMock()
+        first = MagicMock()
+        first.success.return_value = True
+        first.code = 0
+        first.msg = "ok"
+        first.data.items = [{"table_id": "tblA", "name": "收入"}]
+        first.data.has_more = True
+        first.data.page_token = "page-2"
+        second = MagicMock()
+        second.success.return_value = True
+        second.code = 0
+        second.msg = "ok"
+        second.data.items = [{"table_id": "tblB", "name": "支出"}]
+        second.data.has_more = False
+        second.data.page_token = None
+        sdk_client.bitable.v1.app_table.list.side_effect = [first, second]
+        client = FeishuMetaClient(app_id="cli_test", app_secret="secret", sdk_client=sdk_client)
+
+        def fake_build(app_token, page_token):
+            req = MagicMock()
+            req.app_token = app_token
+            req.page_token = page_token
+            req.page_size = 100
+            return req
+
+        client._build_list_tables_request = fake_build
+        secret_token = "basHiddenBase"
+        items = client.list_tables(secret_token)
+        self.assertEqual([item["table_id"] for item in items], ["tblA", "tblB"])
+        second_request = sdk_client.bitable.v1.app_table.list.call_args_list[1].args[0]
+        self.assertEqual(second_request.page_token, "page-2")
+        self.assertEqual(second_request.page_size, 100)
+        self.assertNotIn(secret_token, str(items))
+
     def test_subscribe_bitable_sets_file_type_and_omits_event_type(self):
         sdk_client = MagicMock()
         resp = MagicMock()
