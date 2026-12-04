@@ -62,6 +62,139 @@ def normalize_amount(value: str) -> str:
     return f"{float(m.group(0)):.2f}"
 
 
+_CN_NUM = {
+    "零": 0, "〇": 0,
+    "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5,
+    "陆": 6, "柒": 7, "捌": 8, "玖": 9,
+}
+_CN_SMALL_UNIT = {"拾": 10, "佰": 100, "仟": 1000}
+_CN_AMOUNT_RE = re.compile(
+    r"(?:（负数）|\(负数\)|负数|负)?"
+    r"(?:人民币)?"
+    r"[零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿元圆角分整正]{2,}"
+)
+
+
+def _parse_cn_section(section: str):
+    """Parse one group without 万/亿, e.g. 肆仟叁佰伍拾伍 -> 4355."""
+    if section == "":
+        return 0
+    total = 0
+    number = 0
+    seen_digit = False
+    for ch in section:
+        if ch in _CN_NUM:
+            number = _CN_NUM[ch]
+            seen_digit = True
+            continue
+        unit = _CN_SMALL_UNIT.get(ch)
+        if unit is None:
+            return None
+        if not seen_digit:
+            if ch == "拾":
+                number = 1
+            else:
+                return None
+        total += number * unit
+        number = 0
+        seen_digit = False
+    return total + number
+
+
+def _parse_cn_integer(section: str):
+    if section == "":
+        return 0
+    if section.count("亿") > 1 or section.count("万") > 1:
+        return None
+    if "亿" in section:
+        left, right = section.split("亿", 1)
+        if left == "":
+            return None
+        high = _parse_cn_integer(left)
+        low = _parse_cn_integer(right)
+        if high is None or low is None:
+            return None
+        return high * 100000000 + low
+    if "万" in section:
+        left, right = section.split("万", 1)
+        if left == "":
+            return None
+        high = _parse_cn_section(left)
+        low = _parse_cn_section(right)
+        if high is None or low is None:
+            return None
+        return high * 10000 + low
+    return _parse_cn_section(section)
+
+
+def _parse_cn_fraction(fraction: str):
+    fraction = fraction.replace("整", "").replace("正", "")
+    if not fraction:
+        return 0.0
+    match = re.fullmatch(
+        r"(?:([零〇壹贰叁肆伍陆柒捌玖])角)?(?:([零〇壹贰叁肆伍陆柒捌玖])分)?",
+        fraction,
+    )
+    if not match or (match.group(1) is None and match.group(2) is None):
+        return None
+    jiao = _CN_NUM[match.group(1)] if match.group(1) else 0
+    fen = _CN_NUM[match.group(2)] if match.group(2) else 0
+    return jiao / 10 + fen / 100
+
+
+def chinese_uppercase_to_amount(raw: str):
+    """Convert an invoice 大写 amount to a signed float. None when it is not an amount."""
+    if not raw:
+        return None
+    negative = bool(re.match(r"^(?:（负数）|\(负数\)|负数|负)", raw))
+    body = re.sub(r"^(?:（负数）|\(负数\)|负数|负)", "", raw)
+    if body.startswith("人民币"):
+        body = body[len("人民币"):]
+    body = body.replace("圆", "元").replace("正", "整")
+    if not re.search(r"[零〇壹贰叁肆伍陆柒捌玖]", body):
+        return None
+    if "元" in body:
+        integer, fraction = body.split("元", 1)
+    else:
+        integer, fraction = "", body
+    integer_value = _parse_cn_integer(integer) if integer else 0
+    fraction_value = _parse_cn_fraction(fraction)
+    if integer_value is None or fraction_value is None:
+        return None
+    value = integer_value + fraction_value
+    return -value if negative else value
+
+
+def total_from_uppercase(text: str) -> str:
+    """价税合计优先取大写。返回两位小数字符串，没有可用大写时返回空串。"""
+    compact = re.sub(r"\s+", "", text or "")
+    found = []
+    for match in _CN_AMOUNT_RE.finditer(compact):
+        token = match.group(0)
+        if not re.search(r"[元圆整角分]", token):
+            continue
+        value = chinese_uppercase_to_amount(token)
+        if value is None:
+            continue
+        found.append((match.start(), value))
+    if not found:
+        return ""
+
+    anchor = -1
+    for label in ("价税合计（大写）", "价税合计(大写)", "（大写）", "(大写)"):
+        anchor = compact.find(label)
+        if anchor >= 0:
+            anchor += len(label)
+            break
+    if anchor >= 0:
+        after = [item for item in found if item[0] >= anchor]
+        pool = after or found
+        value = min(pool, key=lambda item: abs(item[0] - anchor))[1]
+    else:
+        value = found[-1][1]
+    return f"{value:.2f}"
+
+
 def clean_text(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", text.replace("\x00", ""))).strip()
 
@@ -354,22 +487,23 @@ def extract_invoice_fields(text: str) -> Dict[str, Any]:
         if buyer_name == seller_name:
             seller_name = ""
 
-    # 6. 价税合计：优先（小写）/ 价税合计 邻近金额，否则取最大 ¥
-    total_amount = ""
-    preferential = re.search(
-        r"(?:（小写）|\(小写\)|价税合计[^\n]{0,30})[^\n¥￥]{0,20}[¥￥]\s*([0-9]+(?:\.[0-9]{1,2})?)",
-        text,
-    )
-    if preferential:
-        total_amount = f"{float(preferential.group(1)):.2f}"
-    else:
-        amounts = []
-        for m in re.finditer(r"[¥￥]\s*([0-9]+(?:\.[0-9]{1,2})?)", text):
-            try:
-                amounts.append(float(m.group(1)))
-            except Exception:
-                pass
-        total_amount = f"{max(amounts):.2f}" if amounts else ""
+    # 6. 价税合计：优先大写转数字。旁边的 ¥ 在有折扣负数时经常是小计。
+    total_amount = total_from_uppercase(text)
+    if not total_amount:
+        preferential = re.search(
+            r"(?:（小写）|\(小写\)|价税合计[^\n]{0,30})[^\n¥￥]{0,20}[¥￥]\s*([0-9]+(?:\.[0-9]{1,2})?)",
+            text,
+        )
+        if preferential:
+            total_amount = f"{float(preferential.group(1)):.2f}"
+        else:
+            amounts = []
+            for m in re.finditer(r"[¥￥]\s*([0-9]+(?:\.[0-9]{1,2})?)", text):
+                try:
+                    amounts.append(float(m.group(1)))
+                except Exception:
+                    pass
+            total_amount = f"{max(amounts):.2f}" if amounts else ""
 
     return {
         "发票号码": invoice_number,
