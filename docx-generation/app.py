@@ -84,19 +84,19 @@ def resolve_template(template: str) -> Path:
     return candidate
 
 
-# 下载名用合同正文里的签约抬头，再接订单号。模板文件名只用来认出是哪一份抬头。
-SIGNING_TITLES = {
-    "富阳途臻合同模板.docx": "杭州富阳途臻活动策划工作室",
-    "趣伽团建合同模板.docx": "杭州趣伽团建策划有限公司",
-    "旅行社合同模板.docx": "杭州趣加旅行社服务有限公司",
-    "富阳桐桢合同模板.docx": "杭州富阳桐桢体育赛事策划工作室",
-    "杭州市楷禾合同模板.docx": "杭州市钱塘区楷禾活动策划工作室",
+# 下载名是签约单位简称加「活动合同」，再接订单号。模板文件名只用来认出是哪一份简称。
+CONTRACT_FILE_STEMS = {
+    "富阳途臻合同模板.docx": "富阳途臻活动合同",
+    "趣伽团建合同模板.docx": "趣伽团建活动合同",
+    "旅行社合同模板.docx": "趣加旅社活动合同",
+    "富阳桐桢合同模板.docx": "富阳桐桢活动合同",
+    "杭州市楷禾合同模板.docx": "杭州市楷禾活动合同",
 }
 _FILENAME_INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 
 def output_filename(source_name: str, placeholders: dict[str, str]) -> str:
-    title = SIGNING_TITLES.get(Path(source_name).name)
+    title = CONTRACT_FILE_STEMS.get(Path(source_name).name)
     if not title:
         fallback = Path(source_name).name
         return fallback or "filled.docx"

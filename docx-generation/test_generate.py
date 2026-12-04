@@ -36,23 +36,23 @@ class GenerateApiTests(unittest.TestCase):
     def test_known_template_name_is_signing_title_plus_order(self) -> None:
         self.assertEqual(
             output_filename("富阳途臻合同模板.docx", {"订单号": "26087858"}),
-            "杭州富阳途臻活动策划工作室26087858.docx",
+            "富阳途臻活动合同26087858.docx",
         )
         self.assertEqual(
             output_filename("趣伽团建合同模板.docx", {"订单号": " 88 "}),
-            "杭州趣伽团建策划有限公司88.docx",
+            "趣伽团建活动合同88.docx",
         )
         self.assertEqual(
             output_filename("子目录/旅行社合同模板.docx", {}),
-            "杭州趣加旅行社服务有限公司.docx",
+            "趣加旅社活动合同.docx",
         )
         self.assertEqual(
             output_filename("富阳桐桢合同模板.docx", {"订单号": "26087858"}),
-            "杭州富阳桐桢体育赛事策划工作室26087858.docx",
+            "富阳桐桢活动合同26087858.docx",
         )
         self.assertEqual(
             output_filename("杭州市楷禾合同模板.docx", {"订单号": "26087858"}),
-            "杭州市钱塘区楷禾活动策划工作室26087858.docx",
+            "杭州市楷禾活动合同26087858.docx",
         )
         (self.root / "富阳途臻合同模板.docx").write_bytes(build_sample_docx())
         resp = self.client.post(
@@ -61,7 +61,7 @@ class GenerateApiTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertIn(
-            quote("杭州富阳途臻活动策划工作室26087858.docx", safe=""),
+            quote("富阳途臻活动合同26087858.docx", safe=""),
             resp.headers["content-disposition"],
         )
 
