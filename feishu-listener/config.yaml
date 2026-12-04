@@ -18,6 +18,73 @@ routes:
     n8n_webhook_url: http://feishu-field-parser:8020/api/field-events
     max_attempts: 2
     timeout_seconds: 20
+  # 数据保护旁路。先转发到快照服务，再继续匹配下面的业务路由，不截断。
+  # 收入表不写 app_token：不要假定它和默认 Base 相同，只按 table_id 匹配。
+  - name: snapshot-invoice-applications
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    table_id: tbl1qdQwcE3jEjlR
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
+  - name: snapshot-expense-records
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    table_id: tbl8jKSb6kHvKlCL
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
+  - name: snapshot-flow-records
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    table_id: tblqObCmK0l85u9s
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
+  - name: snapshot-income-records
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    table_id: tblABGfJ0B1sE5tV
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
+  - name: snapshot-test_table
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    table_id: tbl27Qj9cFjQCrkQ
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
+  - name: snapshot-quote_records
+    enabled: true
+    dispatch_enabled: true
+    continue_matching: true
+    event_type: drive.file.bitable_record_changed_v1
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    table_id: tbl91gZyDPCLhlva
+    actions: [record_added, record_edited, record_deleted]
+    n8n_webhook_url: http://feishu-data-protection:8070/api/events
+    max_attempts: 2
+    timeout_seconds: 20
   - name: invoice-bitable-record-changed # 发票识别
     enabled: true
     dispatch_enabled: true

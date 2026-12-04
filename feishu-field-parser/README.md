@@ -35,11 +35,11 @@ flowchart LR
 
 名单有两个存放处：
 
-| 存放处 | 作用 |
-| --- | --- |
-| `config.yaml` | 第一次启动时的表清单和字段引导。服务把它导入 SQLite 之后，以 SQLite 为准 |
-| `data/parser_state.sqlite` 的 `tracked_table` | 当前要跟踪哪些表。调试页改的是这里 |
-| 同文件的 `field_meta_version` | 每张表的字段名单。解析用最新一版状态为 `ready` 的 |
+| 存放处                                            | 作用                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------ |
+| `config.yaml`                                   | 第一次启动时的表清单和字段引导。服务把它导入 SQLite 之后，以 SQLite 为准 |
+| `data/parser_state.sqlite` 的 `tracked_table` | 当前要跟踪哪些表。调试页改的是这里                                       |
+| 同文件的 `field_meta_version`                   | 每张表的字段名单。解析用最新一版状态为 `ready` 的                      |
 
 服务启动时，YAML 里还没登记过的表会插入为启用。这张表如果还没有就绪版，就把 YAML 里的 `fields` 导入成第 1 版，来源记为 `yaml`。之后再拉到新名单，解析就用 SQLite 里的版本。程序不会把飞书上的列写回 YAML。在调试页移除的表会留下一条记录，重启时不会再从 YAML 自动加回来。
 
@@ -77,12 +77,12 @@ flowchart LR
 
 ## 代码、配置和数据各放哪
 
-| 内容 | 位置 | 改完怎么生效 |
-| --- | --- | --- |
-| Python 代码 | 打进镜像 | 在仓库根目录 `docker compose build feishu-field-parser && docker compose up -d feishu-field-parser` |
-| 首次引导 `config.yaml` | 只读挂进容器 | 改文件后重启该容器。已经导入或已经移除的表不会被这次修改覆盖 |
-| 跟踪名单、字段名单和队列 | `feishu-field-parser/data/parser_state.sqlite` | 可写卷，已在 `.gitignore` 里。调试页直接改跟踪名单 |
-| 字段变更转发 | `feishu-listener/config.yaml` 的 `bitable-field-changed-to-parser` | 监听器每次处理事件都会重读配置，改路由不用重建监听器镜像 |
+| 内容                     | 位置                                                                   | 改完怎么生效                                                                                          |
+| ------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Python 代码              | 打进镜像                                                               | 在仓库根目录 `docker compose build feishu-field-parser && docker compose up -d feishu-field-parser` |
+| 首次引导 `config.yaml` | 只读挂进容器                                                           | 改文件后重启该容器。已经导入或已经移除的表不会被这次修改覆盖                                          |
+| 跟踪名单、字段名单和队列 | `feishu-field-parser/data/parser_state.sqlite`                       | 可写卷，已在 `.gitignore` 里。调试页直接改跟踪名单                                                  |
+| 字段变更转发             | `feishu-listener/config.yaml` 的 `bitable-field-changed-to-parser` | 监听器每次处理事件都会重读配置，改路由不用重建监听器镜像                                              |
 
 监听器要能收到字段事件，镜像里必须注册 `register_p2_drive_file_bitable_field_changed_v1`。不要再同时用自定义事件方式注册同一个类型，SDK 会报处理器重复并让长连接起不来。监听器代码同样打进镜像，改 `feishu-listener/app.py` 后要单独重建 `feishu-listener`。
 
@@ -159,13 +159,13 @@ tables:
 
 当前登记的表：
 
-| table_key | 表名 | table_id |
-| --- | --- | --- |
-| `income_records` | 业务收入记录 | tblABGfJ0B1sE5tV |
-| `quote_records` | 订单记录 | tbl91gZyDPCLhlva |
-| `invoice_applications` | 发票申请表 | tbl1qdQwcE3jEjlR |
-| `expense_records` | 业务支出表 | tbl8jKSb6kHvKlCL |
-| `flow_records` | 流水表 | tblqObCmK0l85u9s |
+| table_key                | 表名         | table_id         |
+| ------------------------ | ------------ | ---------------- |
+| `income_records`       | 业务收入记录 | tblABGfJ0B1sE5tV |
+| `quote_records`        | 订单记录     | tbl91gZyDPCLhlva |
+| `invoice_applications` | 发票申请表   | tbl1qdQwcE3jEjlR |
+| `expense_records`      | 业务支出表   | tbl8jKSb6kHvKlCL |
+| `flow_records`         | 流水表       | tblqObCmK0l85u9s |
 
 日常改列不用再手工导出。`scripts/merge_table_fields.py` 只留给紧急情况：把一份导出的 fields JSON 合并进 YAML，给还没有就绪版的表当引导数据。
 
@@ -204,33 +204,34 @@ curl -X POST http://localhost:8020/api/parse \
   }'
 ```
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `table_key` | 二选一 | 配置里的 key，如 `quote_records` |
-| `table_id` | 二选一 | 飞书表 ID |
-| `records` | 是 | `before_value` / `after_value` 数组，或一段 JSON/JS 字符串 |
-| `format` | 否 | `object`（默认）或 `text` |
-| `enqueue_if_updating` | 否 | 为 `true` 且该表正在更新名单时，先入队并返回 202 |
+| 字段                    | 必填   | 说明                                                           |
+| ----------------------- | ------ | -------------------------------------------------------------- |
+| `table_key`           | 二选一 | 配置里的 key，如 `quote_records`                             |
+| `table_id`            | 二选一 | 飞书表 ID                                                      |
+| `records`             | 是     | `before_value` / `after_value` 数组，或一段 JSON/JS 字符串 |
+| `format`              | 否     | `object`（默认）或 `text`                                  |
+| `enqueue_if_updating` | 否     | 为 `true` 且该表正在更新名单时，先入队并返回 202             |
 
 `format=text` 的响应里多一个 `text`，适合写进飞书多行文本。响应还会带 `field_meta_version`、`meta_status`、`queued`。
 
 其它接口：
 
-| 方法 | 路径 | 作用 |
-| --- | --- | --- |
-| GET | `/health` | 健康检查 |
-| GET | `/ui` | 调试页：管理跟踪表，并手动解析 |
-| GET | `/api/tracked-tables` | 跟踪名单，含停用的表。不返回 token |
-| POST | `/api/tracked-tables` | 加入一张表并立即拉名单。没有飞书凭据时返回 503，不写入 |
-| PATCH | `/api/tracked-tables/{table_key}` | 改名称或 `enabled` |
-| DELETE | `/api/tracked-tables/{table_key}` | 移除。历史字段版本保留 |
-| GET | `/api/feishu-tables` | 列出默认 Base 里的数据表，并标出哪些已经在跟踪 |
-| GET | `/api/meta` | 每张启用的表的就绪版本、状态、字段数、来源 |
-| GET | `/api/meta/versions?table_key=` | 这张表的历史版本摘要 |
-| POST | `/api/meta/sync` | 立即拉名单。正文可带 `table_key` 或 `table_id`，省略则拉全部已登记的表 |
-| POST | `/api/field-events` | 接字段变更事件。监听器会包一层 `{route_name, event}`，这里会拆开 |
-| POST | `/api/parse-queue` | 把原始 `records` 写入队列 |
-| GET | `/api/parse-queue?table_key=` | 看待处理和处理失败的条目 |
+| 方法   | 路径                                | 作用                                                                                        |
+| ------ | ----------------------------------- | ------------------------------------------------------------------------------------------- |
+| GET    | `/health`                         | 健康检查                                                                                    |
+| GET    | `/ui`                             | 调试页：管理跟踪表，并手动解析                                                              |
+| GET    | `/api/tracked-tables`             | 跟踪名单，含停用的表。不返回 token                                                          |
+| POST   | `/api/tracked-tables`             | 加入一张表并立即拉名单。没有飞书凭据时返回 503，不写入                                      |
+| PATCH  | `/api/tracked-tables/{table_key}` | 改名称或 `enabled`                                                                        |
+| DELETE | `/api/tracked-tables/{table_key}` | 移除。历史字段版本保留                                                                      |
+| GET    | `/api/feishu-tables`              | 列出默认 Base 里的数据表，并标出哪些已经在跟踪                                              |
+| GET    | `/api/meta`                       | 每张启用的表的就绪版本、状态、字段数、来源                                                  |
+| GET    | `/api/meta/versions?table_key=`   | 这张表的历史版本摘要                                                                        |
+| GET    | `/api/meta/ready?table_key=`      | 当前解析用的字段名单。`status` 是最新版本的状态；正在更新时 `fields` 仍是上一份就绪名单 |
+| POST   | `/api/meta/sync`                  | 立即拉名单。正文可带 `table_key` 或 `table_id`，省略则拉全部已登记的表                  |
+| POST   | `/api/field-events`               | 接字段变更事件。监听器会包一层 `{route_name, event}`，这里会拆开                          |
+| POST   | `/api/parse-queue`                | 把原始 `records` 写入队列                                                                 |
+| GET    | `/api/parse-queue?table_key=`     | 看待处理和处理失败的条目                                                                    |
 
 ## 值会怎么翻译
 

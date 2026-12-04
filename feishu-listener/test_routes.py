@@ -9,8 +9,10 @@ from app import (
     _value_matches,
     actions_match,
     canonical_action_name,
+    find_bypass_routes,
     find_route,
     normalize_event,
+    plan_dispatch,
     route_matches,
 )
 
@@ -995,6 +997,102 @@ class OnlineQuoteMultiRouteTests(unittest.TestCase):
         self.assertEqual(find_route(self._event("optSrF4NkL"), self.routes).get("name"), "online-quote-generation")
         self.assertEqual(find_route(self._event("多次生成"), self.routes).get("name"), "online-quote-multi")
         self.assertEqual(find_route(self._event("optBRN6r2x"), self.routes).get("name"), "online-quote-multi")
+
+
+class SnapshotBypassRouteTests(unittest.TestCase):
+    def setUp(self):
+        import yaml
+
+        self.config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text(encoding="utf-8"))
+        self.routes = self.config["routes"]
+
+    def test_bypass_routes_do_not_replace_existing_webhooks(self):
+        names = [route["name"] for route in self.routes]
+        self.assertLess(names.index("snapshot-invoice-applications"), names.index("invoice-lock-protect"))
+        self.assertLess(names.index("snapshot-flow-records"), names.index("flow-receipt-parse"))
+        invoice = next(route for route in self.routes if route["name"] == "invoice-lock-protect")
+        self.assertEqual(invoice["n8n_webhook_url"], "http://n8n:5678/webhook/feishu/invoice-lock-protect")
+        self.assertNotIn("continue_matching", invoice)
+        income = next(route for route in self.routes if route["name"] == "snapshot-income-records")
+        self.assertNotIn("app_token", income)
+        for name in (
+            "snapshot-invoice-applications",
+            "snapshot-expense-records",
+            "snapshot-flow-records",
+            "snapshot-income-records",
+        ):
+            route = next(item for item in self.routes if item["name"] == name)
+            self.assertTrue(route["continue_matching"])
+            self.assertEqual(route["n8n_webhook_url"], "http://feishu-data-protection:8070/api/events")
+
+    def test_invoice_lock_still_stops_and_snapshot_is_also_dispatched(self):
+        event = make_invoice_lock_event(
+            before="optUxpWa8z",
+            after="optF3S41zb",
+        )
+        planned = plan_dispatch(event, self.routes)
+        self.assertEqual(planned["stopping_route"]["name"], "invoice-lock-protect")
+        self.assertEqual(find_route(event, self.routes).get("name"), "invoice-lock-protect")
+        bypass_names = [route["name"] for route in planned["bypass_routes"]]
+        self.assertIn("snapshot-invoice-applications", bypass_names)
+        dispatch_names = [route["name"] for route in planned["dispatch_routes"]]
+        self.assertEqual(dispatch_names[0], "snapshot-invoice-applications")
+        self.assertIn("invoice-lock-protect", dispatch_names)
+
+    def test_income_record_only_matches_snapshot_bypass(self):
+        event = normalize_event(
+            {
+                "header": {
+                    "event_id": "income-snapshot-1",
+                    "event_type": "drive.file.bitable_record_changed_v1",
+                    "create_time": "1700000000000",
+                },
+                "event": {
+                    "file_token": "some-other-base",
+                    "table_id": "tblABGfJ0B1sE5tV",
+                    "action_list": [
+                        {
+                            "action": "record_edited",
+                            "record_id": "recIncome1",
+                            "after_value": [{"field_id": "fldw9sa0WQ", "field_value": "optgUHwD7r"}],
+                        }
+                    ],
+                },
+            }
+        )
+        self.assertIsNone(find_route(event, self.routes))
+        bypass = find_bypass_routes(event, self.routes)
+        self.assertEqual([route["name"] for route in bypass], ["snapshot-income-records"])
+        planned = plan_dispatch(event, self.routes)
+        self.assertEqual(planned["primary_route"]["name"], "snapshot-income-records")
+        self.assertIsNone(planned["stopping_route"])
+
+    def test_flow_edit_keeps_receipt_route_after_snapshot(self):
+        event = normalize_event(
+            {
+                "header": {
+                    "event_id": "flow-snapshot-1",
+                    "event_type": "drive.file.bitable_record_changed_v1",
+                    "create_time": "1700000000000",
+                },
+                "event": {
+                    "file_token": "Y2ZgbUGWqa0MB4sLmXxc89T5n0P",
+                    "table_id": "tblqObCmK0l85u9s",
+                    "action_list": [
+                        {
+                            "action": "record_edited",
+                            "record_id": "recFlow1",
+                            "before_value": [{"field_id": "fldjoj1LvB", "field_value": "old"}],
+                            "after_value": [{"field_id": "fldjoj1LvB", "field_value": "new"}],
+                        }
+                    ],
+                },
+            }
+        )
+        planned = plan_dispatch(event, self.routes)
+        self.assertEqual(planned["stopping_route"]["name"], "flow-receipt-parse")
+        self.assertEqual(planned["bypass_routes"][0]["name"], "snapshot-flow-records")
+        self.assertEqual(find_route(event, self.routes).get("name"), "flow-receipt-parse")
 
 
 if __name__ == "__main__":

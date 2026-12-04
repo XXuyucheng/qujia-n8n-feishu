@@ -1065,6 +1065,31 @@ def api_meta_versions(table_key: str) -> Dict[str, Any]:
     return {"table_key": table_key, "versions": versions}
 
 
+@app.get("/api/meta/ready")
+def api_meta_ready(table_key: str) -> Dict[str, Any]:
+    """返回当前解析所用的字段名单。status 用最新版本的状态，字段来自最近一份 ready。"""
+    get_table_config(table_key)
+    store = get_store()
+    ready = store.get_ready(table_key) if store is not None else None
+    status = store.get_status(table_key) if store is not None else None
+    if ready is not None:
+        return {
+            "table_key": table_key,
+            "version": ready.version,
+            "status": status or "ready",
+            "source": ready.source,
+            "fields": ready.fields_meta,
+        }
+    table = get_table_config(table_key)
+    return {
+        "table_key": table_key,
+        "version": table.get("_field_meta_version"),
+        "status": status or table.get("_meta_status") or "yaml_fallback",
+        "source": "",
+        "fields": table.get("fields") or [],
+    }
+
+
 def unwrap_field_event(payload: Dict[str, Any]) -> Dict[str, Any]:
     if "schema" not in payload and "event" not in payload and isinstance(payload.get("body"), dict):
         payload = payload["body"]

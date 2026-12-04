@@ -191,6 +191,56 @@ services:
       - LOG_LEVEL=INFO
     restart: unless-stopped
 
+  snapshot-postgres:
+    image: ${SNAPSHOT_POSTGRES_IMAGE:-docker.1ms.run/library/postgres:16-alpine}
+    container_name: snapshot-postgres
+    environment:
+      POSTGRES_USER: ${SNAPSHOT_POSTGRES_USER:-snapshot}
+      POSTGRES_PASSWORD: ${SNAPSHOT_POSTGRES_PASSWORD:-snapshot}
+      POSTGRES_DB: ${SNAPSHOT_POSTGRES_DB:-feishu_snapshot}
+    volumes:
+      - feishu_snapshot_pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  feishu-data-protection:
+    build:
+      context: ./feishu-data-protection
+      args:
+        BASE_IMAGE: ${FEISHU_DATA_PROTECTION_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim}
+    container_name: feishu-data-protection
+    ports:
+      - "8070:8070"
+    volumes:
+      - ./feishu-data-protection/config.yaml:/app/config.yaml:ro
+      - ./feishu-listener/config.yaml:/listener/config.yaml
+    environment:
+      TZ: Asia/Shanghai
+      DATA_PROTECTION_CONFIG_PATH: /app/config.yaml
+      LISTENER_CONFIG_PATH: /listener/config.yaml
+      DATA_PROTECTION_PORT: "8070"
+      SNAPSHOT_DATABASE_URL: postgresql://${SNAPSHOT_POSTGRES_USER:-snapshot}:${SNAPSHOT_POSTGRES_PASSWORD:-snapshot}@snapshot-postgres:5432/${SNAPSHOT_POSTGRES_DB:-feishu_snapshot}
+      FIELD_PARSER_BASE_URL: http://feishu-field-parser:8020
+      SNAPSHOT_SESSION_SECRET: ${SNAPSHOT_SESSION_SECRET:-}
+      SNAPSHOT_ADMIN_USER: ${SNAPSHOT_ADMIN_USER:-admin}
+      SNAPSHOT_ADMIN_PASSWORD: ${SNAPSHOT_ADMIN_PASSWORD:-}
+      SNAPSHOT_QUEUE_POLL_SECONDS: ${SNAPSHOT_QUEUE_POLL_SECONDS:-15}
+      FEISHU_APP_ID: ${FEISHU_APP_ID}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET}
+      LOG_LEVEL: INFO
+    depends_on:
+      snapshot-postgres:
+        condition: service_healthy
+      feishu-field-parser:
+        condition: service_started
+    restart: unless-stopped
+
   nginx:
     profiles: ["prod"]
     image: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:1.27-alpine}
@@ -202,3 +252,6 @@ services:
     depends_on:
       - n8n
     restart: unless-stopped
+
+volumes:
+  feishu_snapshot_pgdata:

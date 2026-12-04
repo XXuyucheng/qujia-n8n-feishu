@@ -161,6 +161,15 @@ class AppMetaApiTests(unittest.TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertGreaterEqual(listed.json()["pending"], 1)
 
+    def test_ready_meta_reports_updating_and_previous_fields(self):
+        self.store.begin_update("income_records", "event")
+        updating = self.http.get("/api/meta/ready", params={"table_key": "income_records"})
+        self.assertEqual(updating.status_code, 200)
+        body = updating.json()
+        self.assertEqual(body["status"], "updating")
+        self.assertIsInstance(body["version"], int)
+        self.assertTrue(any(field["name"] == "类型" for field in body["fields"]))
+
 
 class TrackedTableApiTests(unittest.TestCase):
     def setUp(self):

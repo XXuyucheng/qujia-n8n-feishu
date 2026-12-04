@@ -20,6 +20,7 @@ files/
 # Service runtime / broken backups
 feishu-listener/data/
 feishu-field-parser/data/
+feishu-data-protection/backups/
 feishu-bot/data/
 feishu-cardbot/data/
 backup-broken/

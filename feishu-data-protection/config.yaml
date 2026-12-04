@@ -1,0 +1,25 @@
+# 四张表的快照范围。table_id 与字段解析服务的 table_key 对齐。
+# 收入表不要填写 app_token，除非已经确认它所属的多维表格。
+# 不要把 App Secret 写进这个文件。
+tables:
+  invoice_applications:
+    name: 发票申请
+    table_id: tbl1qdQwcE3jEjlR
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+    baseline_lock:
+      field_name: 开票状态
+      field_id: fld5AcIqaR
+      equals_name: 开票中禁止更改
+      equals: optF3S41zb
+  flow_records:
+    name: 流水表
+    table_id: tblqObCmK0l85u9s
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+  expense_records:
+    name: 业务支出表
+    table_id: tbl8jKSb6kHvKlCL
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P
+  income_records:
+    name: 业务收入记录
+    table_id: tblABGfJ0B1sE5tV
+    app_token: Y2ZgbUGWqa0MB4sLmXxc89T5n0P

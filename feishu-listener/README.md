@@ -4,10 +4,10 @@
 
 ## 双应用长连接
 
-| 应用 | 环境变量 | 事件 | 进程 |
-| --- | --- | --- | --- |
-| 主应用（n8n） | `FEISHU_APP_ID` / `SECRET` | bitable 变更；`im.message.receive_v1`（群内 n8n 机器人，如发票税务校验） | 主进程线程内 `lark.ws.Client` |
-| 对话应用（feishu-bot） | `FEISHU_CHAT_APP_ID` / `SECRET` | `im.message.receive_v1` | 子进程 `chat_ws.py` → `POST /internal/ingest` |
+| 应用                   | 环境变量                            | 事件                                                                       | 进程                                               |
+| ---------------------- | ----------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------- |
+| 主应用（n8n）          | `FEISHU_APP_ID` / `SECRET`      | bitable 变更；`im.message.receive_v1`（群内 n8n 机器人，如发票税务校验） | 主进程线程内 `lark.ws.Client`                    |
+| 对话应用（feishu-bot） | `FEISHU_CHAT_APP_ID` / `SECRET` | `im.message.receive_v1`                                                  | 子进程 `chat_ws.py` → `POST /internal/ingest` |
 
 同一进程无法跑两个 lark WS Client（asyncio 冲突），故对话应用使用子进程。健康检查字段：`ws_status`、`chat_ws_status`、`chat_ws_pid`。
 
@@ -55,18 +55,18 @@ docker compose up -d feishu-listener
 
 以下字段在路由里**写了就必须与事件完全一致**；**不写表示不限制**：
 
-| 字段 | 含义 |
-| --- | --- |
-| `enabled` | 是否参与匹配，默认 `true` |
-| `dispatch_enabled` | 命中后是否转发 n8n；`false` 时只记日志不调用 Webhook |
-| `event_type` | 事件类型，如 `drive.file.bitable_record_changed_v1` |
-| `app_token` | 多维表格 Base（与事件中的 `app_token` / `file_token` 比对） |
-| `file_token` | 文件 token（可选，一般与 `app_token` 二选一即可） |
-| `table_id` | 表 ID |
-| `chat_id` | 群聊 ID（消息类事件） |
-| `command` | 斜杠命令，如 `/quote` |
-| `text_contains` | 消息正文（`resource.text`）须包含该子串；用于 IM 口令触发 |
-| `actions` | 按 `action_list[].action` 过滤新建/编辑/删除（见下文） |
+| 字段                 | 含义                                                            |
+| -------------------- | --------------------------------------------------------------- |
+| `enabled`          | 是否参与匹配，默认 `true`                                     |
+| `dispatch_enabled` | 命中后是否转发 n8n；`false` 时只记日志不调用 Webhook          |
+| `event_type`       | 事件类型，如 `drive.file.bitable_record_changed_v1`           |
+| `app_token`        | 多维表格 Base（与事件中的 `app_token` / `file_token` 比对） |
+| `file_token`       | 文件 token（可选，一般与 `app_token` 二选一即可）             |
+| `table_id`         | 表 ID                                                           |
+| `chat_id`          | 群聊 ID（消息类事件）                                           |
+| `command`          | 斜杠命令，如 `/quote`                                         |
+| `text_contains`    | 消息正文（`resource.text`）须包含该子串；用于 IM 口令触发     |
+| `actions`          | 按 `action_list[].action` 过滤新建/编辑/删除（见下文）        |
 
 **示例：某张表任意字段变动都转发**
 
@@ -89,10 +89,10 @@ routes:
 
 在表级条件之上，可增加 `actions`，按飞书 `raw.event.action_list[].action` 区分新建行、编辑行、删除行。
 
-| 配置值 | 含义 |
-| --- | --- |
-| `record_added` | 新建行 |
-| `record_edited` | 编辑行 |
+| 配置值             | 含义   |
+| ------------------ | ------ |
+| `record_added`   | 新建行 |
+| `record_edited`  | 编辑行 |
 | `record_deleted` | 删除行 |
 
 - **不写 `actions`**：不限制操作类型（与升级前行为一致）。
@@ -134,15 +134,15 @@ routes:
 
 服务从通过 `actions` 筛选后的 `action_list` 项中读取指定 `field_id` 的值：新建/编辑优先看 `after_value`；删除行若 `after_value` 无该字段，会 fallback 查 `before_value`。
 
-| 条件写法 | 含义 |
-| --- | --- |
-| `field_id: fldXXX` + `equals: optYYY` | 该字段变更后的值里，存在 token 等于 `optYYY` |
-| `equals: [a, b]` | 等于其中任意一个 |
-| `contains: "关键词"` | 变更后的值里，任意 token 包含该子串 |
-| `exists: true` | 本次变更的 `after_value` 中出现该字段 |
-| `exists: false` | 本次变更的 `after_value` 中未出现该字段 |
-| `changed: true` | 该字段在 `before_value` 与 `after_value` 中的文本不同。飞书会把整行放进两边，不能用 `exists` 代替 |
-| `changed: false` | 该字段前后文本相同，或两边都没有 |
+| 条件写法                                  | 含义                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `field_id: fldXXX` + `equals: optYYY` | 该字段变更后的值里，存在 token 等于 `optYYY`                                                          |
+| `equals: [a, b]`                        | 等于其中任意一个                                                                                        |
+| `contains: "关键词"`                    | 变更后的值里，任意 token 包含该子串                                                                     |
+| `exists: true`                          | 本次变更的 `after_value` 中出现该字段                                                                 |
+| `exists: false`                         | 本次变更的 `after_value` 中未出现该字段                                                               |
+| `changed: true`                         | 该字段在 `before_value` 与 `after_value` 中的文本不同。飞书会把整行放进两边，不能用 `exists` 代替 |
+| `changed: false`                        | 该字段前后文本相同，或两边都没有                                                                        |
 
 **`exists` 与 `equals` 的区别**
 
@@ -276,17 +276,17 @@ UI 功能：概览统计、只读路由列表、最近事件（默认最多保�
 
 ## HTTP 接口
 
-| 方法 | 路径 | 作用 |
-| --- | --- | --- |
-| `GET` | `/health` | 健康检查 |
-| `GET` | `/routes` | 查看当前路由（只读） |
-| `GET` | `/events` | 事件列表 |
-| `GET` | `/events/{id}` | 事件详情 |
-| `GET` | `/stats` | 统计信息 |
-| `GET` | `/ui` | Web UI |
-| `POST` | `/admin/cleanup` | 手动清理旧事件（默认不 VACUUM） |
-| `POST` | `/admin/compact-ignored` | 压缩 ignored 事件的 raw（默认不 VACUUM） |
-| `POST` | `/debug/normalize` | 调试标准化（生产建议 `ENABLE_DEBUG_ENDPOINTS=false`） |
+| 方法     | 路径                       | 作用                                                    |
+| -------- | -------------------------- | ------------------------------------------------------- |
+| `GET`  | `/health`                | 健康检查                                                |
+| `GET`  | `/routes`                | 查看当前路由（只读）                                    |
+| `GET`  | `/events`                | 事件列表                                                |
+| `GET`  | `/events/{id}`           | 事件详情                                                |
+| `GET`  | `/stats`                 | 统计信息                                                |
+| `GET`  | `/ui`                    | Web UI                                                  |
+| `POST` | `/admin/cleanup`         | 手动清理旧事件（默认不 VACUUM）                         |
+| `POST` | `/admin/compact-ignored` | 压缩 ignored 事件的 raw（默认不 VACUUM）                |
+| `POST` | `/debug/normalize`       | 调试标准化（生产建议 `ENABLE_DEBUG_ENDPOINTS=false`） |
 
 事件数据库路径：`feishu-listener/data/events.sqlite`。
 

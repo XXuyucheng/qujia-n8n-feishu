@@ -1769,9 +1769,39 @@ def route_matches(route: Dict[str, Any], event: Dict[str, Any]) -> bool:
 
 def find_route(event: Dict[str, Any], routes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     for route in routes:
+        if route.get("continue_matching"):
+            continue
         if route_matches(route, event):
             return route
     return None
+
+
+def find_bypass_routes(event: Dict[str, Any], routes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """旁路路由先转发，再继续匹配，直到第一条普通路由命中为止。"""
+    found: List[Dict[str, Any]] = []
+    for route in routes:
+        if route.get("continue_matching"):
+            if route_matches(route, event):
+                found.append(route)
+            continue
+        if route_matches(route, event):
+            break
+    return found
+
+
+def plan_dispatch(event: Dict[str, Any], routes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    bypass_routes = find_bypass_routes(event, routes)
+    stopping = find_route(event, routes)
+    primary = stopping if stopping is not None else (bypass_routes[0] if bypass_routes else None)
+    dispatch_routes = [route for route in bypass_routes if route.get("dispatch_enabled", False)]
+    if stopping is not None and stopping.get("dispatch_enabled", False):
+        dispatch_routes.append(stopping)
+    return {
+        "bypass_routes": bypass_routes,
+        "stopping_route": stopping,
+        "primary_route": primary,
+        "dispatch_routes": dispatch_routes,
+    }
 
 
 def dispatch_to_n8n(store: EventStore, event_row_id: int, route: Dict[str, Any], event: Dict[str, Any]) -> None:
@@ -1854,9 +1884,11 @@ def process_event(raw_input: Any) -> Dict[str, Any]:
     event_id = str(normalized.get("event_id") or "").strip()
 
     config = load_config()
-    route = find_route(normalized, config.get("routes", []))
+    planned = plan_dispatch(normalized, config.get("routes", []))
+    route = planned["primary_route"]
     route_name = route.get("name") if route else None
     dispatch_enabled = bool(route and route.get("dispatch_enabled", False))
+    dispatch_routes = planned["dispatch_routes"]
     status = "ignored"
 
     if route:
@@ -1892,20 +1924,27 @@ def process_event(raw_input: Any) -> Dict[str, Any]:
 
     state["last_event_at"] = datetime.now(timezone.utc).isoformat()
 
-    if route and dispatch_enabled:
+    if dispatch_routes:
         # Return from WS handler ASAP so Feishu ACKs the event; dispatch in background.
-        def _bg_dispatch() -> None:
+        # 旁路和停止路由各自发送，避免快照服务拖住后面的业务 Webhook。
+        def _bg_dispatch(one_route: Dict[str, Any]) -> None:
             try:
-                dispatch_to_n8n(store, event_row_id, route, normalized)
+                dispatch_to_n8n(store, event_row_id, one_route, normalized)
             except Exception as exc:
                 state["last_error"] = str(exc)
-                logger.exception("dispatch failed event_id=%s", event_id)
+                logger.exception(
+                    "dispatch failed event_id=%s route=%s",
+                    event_id,
+                    one_route.get("name"),
+                )
 
-        threading.Thread(
-            target=_bg_dispatch,
-            name=f"dispatch-{route_name or 'route'}-{event_row_id}",
-            daemon=True,
-        ).start()
+        for one_route in dispatch_routes:
+            threading.Thread(
+                target=_bg_dispatch,
+                args=(one_route,),
+                name=f"dispatch-{one_route.get('name') or 'route'}-{event_row_id}",
+                daemon=True,
+            ).start()
 
     logger.info(
         "event processed event_id=%s event_type=%s route=%s status=%s",
@@ -1920,6 +1959,7 @@ def process_event(raw_input: Any) -> Dict[str, Any]:
         "status": status,
         "route_name": route_name,
         "dispatch_enabled": dispatch_enabled,
+        "bypass_route_names": [item.get("name") for item in planned["bypass_routes"]],
         "cleanup": cleanup_result,
         "normalized": normalized,
     }
