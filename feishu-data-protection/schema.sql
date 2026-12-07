@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS snapshot_event (
     fields jsonb NOT NULL DEFAULT '{}'::jsonb,
     changed_at timestamptz NOT NULL,
     changed_by text NOT NULL DEFAULT '',
-    record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改')),
+    record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除')),
     event_type text NOT NULL CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '非法更改')),
     field_meta_version integer,
     source text NOT NULL CHECK (source IN ('事件', '定时同步', '手动锁定', '一键恢复')),
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS record_latest (
     latest_changed_at timestamptz NOT NULL,
     latest_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
     feishu_deleted boolean NOT NULL DEFAULT false,
-    record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改')),
+    record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除')),
     predecessor_record_id text,
     restore_basis_id bigint,
     PRIMARY KEY (table_key, record_id)
@@ -92,13 +92,13 @@ ALTER TABLE record_latest ADD COLUMN IF NOT EXISTS restore_basis_id bigint;
 
 ALTER TABLE snapshot_event DROP CONSTRAINT IF EXISTS snapshot_event_record_status_check;
 ALTER TABLE snapshot_event ADD CONSTRAINT snapshot_event_record_status_check
-    CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改'));
+    CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除'));
 ALTER TABLE snapshot_event DROP CONSTRAINT IF EXISTS snapshot_event_event_type_check;
 ALTER TABLE snapshot_event ADD CONSTRAINT snapshot_event_event_type_check
     CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '非法更改'));
 ALTER TABLE record_latest DROP CONSTRAINT IF EXISTS record_latest_record_status_check;
 ALTER TABLE record_latest ADD CONSTRAINT record_latest_record_status_check
-    CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改'));
+    CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除'));
 
 CREATE TABLE IF NOT EXISTS protected_table (
     table_key text PRIMARY KEY,

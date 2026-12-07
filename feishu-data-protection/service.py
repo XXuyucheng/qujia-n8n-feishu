@@ -223,7 +223,7 @@ def _remember_basis(
     if kind in {"keep", "admin"} and written_status in BASIS_STATUSES:
         store.set_restore_basis(table_key, record_id, snapshot_id)
         return
-    if kind in {"keep", "admin", "revert_delete"}:
+    if kind in {"keep", "admin", "revert_delete", "admin_delete"}:
         store.set_restore_basis(table_key, record_id, None)
 
 
@@ -307,9 +307,12 @@ def _lock_decision(
     basis = _load_basis(store, previous)
     if basis is None or basis.get("record_status") not in BASIS_STATUSES:
         return {"kind": "keep"}
+    editor = _editor_allowed(store, setting, str(action.get("changed_by") or ""), feishu)
     if action["action"] == "record_deleted":
+        if editor:
+            return {"kind": "admin_delete", "basis": basis}
         return {"kind": "revert_delete", "basis": basis}
-    if _editor_allowed(store, setting, str(action.get("changed_by") or ""), feishu):
+    if editor:
         return {"kind": "admin", "basis": basis}
     changed = _changed_names(action, fields_meta)
     allowed = _whitelist(setting)
@@ -388,7 +391,6 @@ def _append_restored_snapshot(
     predecessor: Optional[str] = None,
 ) -> None:
     now = datetime.now(timezone.utc)
-    status = basis.get("record_status") if basis.get("record_status") in BASIS_STATUSES else "锁定"
     store.append_snapshot_and_latest(
         {
             "table_key": table_key,
@@ -397,7 +399,7 @@ def _append_restored_snapshot(
             "fields": basis.get("fields") or {},
             "changed_at": now,
             "changed_by": "自动锁定回写",
-            "record_status": status,
+            "record_status": "锁定",
             "event_type": "恢复",
             "field_meta_version": basis.get("field_meta_version"),
             "source": "事件",
@@ -444,6 +446,8 @@ def finalize_action(
     advance = True
     if decision["kind"] == "admin":
         status_override = "管理员修改"
+    elif decision["kind"] == "admin_delete":
+        status_override = "管理员删除"
     elif decision["kind"] == "revert_edit":
         event_override = "非法更改"
         computed = record_status_for(action["action"], parsed_fields, lock)

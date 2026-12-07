@@ -451,6 +451,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(summary["reverted"], 1)
         self.assertEqual(self.feishu.created[0]["备注"], "新备注")
         self.assertEqual(self.store.get_latest("invoice_applications", "recNew")["predecessor_record_id"], "rec1")
+        restored = [row for row in self.store.snapshots if row["record_id"] == "recNew"][0]
+        self.assertEqual(restored["event_type"], "恢复")
+        self.assertEqual(restored["record_status"], "锁定")
+        self.assertEqual(self.store.get_latest("invoice_applications", "recNew")["restore_basis_id"], self.store.snapshots[0]["id"])
 
     def test_allowed_editor_becomes_the_restore_basis(self):
         self._enable_invoice_writeback(editors=["ou_admin"])
@@ -500,7 +504,12 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(summary["reverted"], 1)
         self.assertEqual(self.feishu.updated[0]["fields"]["备注"], "管理员备注")
-        self.assertEqual(self.store.get_latest("invoice_applications", "rec1")["restore_basis_id"], basis["id"])
+        latest_after = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest_after["restore_basis_id"], basis["id"])
+        self.assertEqual(latest_after["record_status"], "锁定")
+        restored = self.store.snapshots[-1]
+        self.assertEqual(restored["event_type"], "恢复")
+        self.assertEqual(restored["record_status"], "锁定")
         self.assertEqual(
             [row["event_type"] for row in self.store.snapshots],
             ["更新", "更新", "非法更改", "恢复"],
@@ -533,7 +542,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.store.get_latest("invoice_applications", "rec1")["record_status"], "管理员修改")
         self.assertEqual(self.store.get_latest("invoice_applications", "rec1")["latest_fields"]["备注"], "张三改的")
 
-    def test_allowed_editor_delete_still_restores(self):
+    def test_allowed_editor_delete_is_kept_and_not_recreated(self):
         self._enable_invoice_writeback(editors=["阿铭"])
         handle_listener_event(self.store, self.parser, self.config, event_payload(), self.feishu)
         summary = handle_listener_event(
@@ -551,11 +560,14 @@ class ServiceTests(unittest.TestCase):
             ),
             self.feishu,
         )
-        self.assertEqual(summary["reverted"], 1)
-        self.assertEqual(self.feishu.created[0]["备注"], "新备注")
-        restored = [row for row in self.store.snapshots if row["record_id"] == "recNew"][0]
-        self.assertEqual(restored["event_type"], "恢复")
-        self.assertEqual(self.store.get_latest("invoice_applications", "recNew")["restore_basis_id"], self.store.snapshots[0]["id"])
+        self.assertEqual(summary["written"], 1)
+        self.assertEqual(self.feishu.created, [])
+        deleted = self.store.snapshots[-1]
+        self.assertEqual(deleted["event_type"], "删除")
+        self.assertEqual(deleted["record_status"], "管理员删除")
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "管理员删除")
+        self.assertIsNone(latest["restore_basis_id"])
 
     def test_writeback_stays_off_for_invoice_until_enabled(self):
         handle_listener_event(self.store, self.parser, self.config, event_payload(), self.feishu)

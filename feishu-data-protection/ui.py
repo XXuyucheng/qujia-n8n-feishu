@@ -98,7 +98,7 @@ def login_page(error: str = "") -> str:
 
 def status_pill(value: str) -> str:
     text = str(value or "")
-    kind = "ok" if text == "正常" else "lock" if text in {"锁定", "管理员修改"} else "deleted" if text == "已删除" else ""
+    kind = "ok" if text == "正常" else "lock" if text in {"锁定", "管理员修改"} else "deleted" if text in {"已删除", "管理员删除"} else ""
     return f"<span class='pill {kind}'>{escape(text)}</span>"
 
 
@@ -312,9 +312,9 @@ def settings_page(
             "<p class='muted'>记录已锁定时，只有这些字段的改动会留下，并成为新的恢复目标。锁定字段不在字段白名单里时，把它改走也会被打回。</p></div>"
             "<div class='card'><h2>可修改锁定记录的人员</h2>"
             f"<label>一行一个 open_id 或姓名<textarea name='lock_editors'>{escape(editors)}</textarea></label>"
-            "<p class='muted'>名单里的人修改锁定记录时会留下。这条快照记为管理员修改，并成为之后的恢复目标。删除仍会按恢复目标重建。</p></div>"
+            "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。</p></div>"
             "<div class='card'><h2>自动锁定回写</h2>"
-            f"<label class='check'><input type='checkbox' name='writeback_enabled' value='1'{checked}>开启后，人员名单之外、字段白名单之外的改动，以及锁定中的删除，会写回恢复目标</label>"
+            f"<label class='check'><input type='checkbox' name='writeback_enabled' value='1'{checked}>开启后，人员名单之外、字段白名单之外的改动，以及人员名单以外的删除，会写回恢复目标</label>"
             + invoice_note
             + "<p><button type='submit'>保存</button></p></div></form>"
         )
@@ -337,7 +337,7 @@ def settings_page(
         + "<p class='muted'>记录已锁定时，只有这些字段的改动会留下，并成为新的恢复目标。锁定字段不在字段白名单里时，把它改走也会被打回。</p></div>"
         "<div class='card'><h2>可修改锁定记录的人员</h2>"
         + _rule_items((setting or {}).get("lock_editors") or [])
-        + "<p class='muted'>名单里的人修改锁定记录时会留下。这条快照记为管理员修改，并成为之后的恢复目标。删除仍会按恢复目标重建。</p></div>"
+        + "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。</p></div>"
     )
     queue = ["<h2>解析队列</h2><table><tr><th>id</th><th>表</th><th>记录</th><th>状态</th><th>重试</th><th>错误</th></tr>"]
     for row in queue_rows:
