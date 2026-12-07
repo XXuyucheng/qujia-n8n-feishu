@@ -92,6 +92,18 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(record_status_for("record_edited", {"开票状态": "已开"}, condition), "正常")
         self.assertEqual(record_status_for("record_deleted", parsed, condition), "已删除")
         self.assertEqual(record_status_for("record_added", {}, {}), "正常")
+        self.assertFalse(lock_matches({"开票状态": "开票中禁止更改"}, {}))
+        both = {"开票状态": "开票中禁止更改", "备注": "锁定"}
+        only_status = {"开票状态": "开票中禁止更改", "备注": "普通"}
+        rules = {
+            "conditions": [
+                {"field_name": "开票状态", "equals": "开票中禁止更改"},
+                {"field_name": "备注", "equals": "锁定"},
+            ]
+        }
+        self.assertTrue(lock_matches(both, {**rules, "match": "all"}))
+        self.assertFalse(lock_matches(only_status, {**rules, "match": "all"}))
+        self.assertTrue(lock_matches(only_status, {**rules, "match": "any"}))
 
 
 if __name__ == "__main__":

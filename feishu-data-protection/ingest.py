@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 EVENT_TYPES = {
@@ -200,12 +200,42 @@ def values_equal(actual: Any, expected: Any) -> bool:
     return str(actual or "") == str(expected or "")
 
 
-def lock_matches(parsed_fields: Dict[str, Any], lock_condition: Optional[Dict[str, Any]]) -> bool:
+def lock_rule(lock_condition: Optional[Dict[str, Any]]) -> Tuple[str, List[Dict[str, str]]]:
+    """把单条旧格式和多条新格式都收成 match 与条件列表。没有有效条件时列表为空。"""
     condition = lock_condition or {}
-    field_name = str(condition.get("field_name") or "").strip()
-    if not field_name or "equals" not in condition or condition.get("equals") in (None, ""):
+    raw = condition.get("conditions")
+    items: List[Dict[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("field_name") or "").strip()
+            equals = item.get("equals")
+            if not name or equals in (None, ""):
+                continue
+            items.append({"field_name": name, "equals": str(equals)})
+    else:
+        name = str(condition.get("field_name") or "").strip()
+        equals = condition.get("equals")
+        if name and equals not in (None, ""):
+            items.append({"field_name": name, "equals": str(equals)})
+    match = str(condition.get("match") or "all").strip().lower()
+    if match not in {"all", "any"}:
+        match = "all"
+    return match, items
+
+
+def lock_matches(parsed_fields: Dict[str, Any], lock_condition: Optional[Dict[str, Any]]) -> bool:
+    match, items = lock_rule(lock_condition)
+    if not items:
         return False
-    return values_equal((parsed_fields or {}).get(field_name), condition.get("equals"))
+    checks = [
+        values_equal((parsed_fields or {}).get(item["field_name"]), item["equals"])
+        for item in items
+    ]
+    if match == "any":
+        return any(checks)
+    return all(checks)
 
 
 def record_status_for(

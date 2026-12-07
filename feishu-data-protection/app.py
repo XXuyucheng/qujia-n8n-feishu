@@ -385,8 +385,8 @@ def settings_form(request: Request, table_key: str = "") -> HTMLResponse:
 def settings_save(
     request: Request,
     table_key: str = Form(""),
-    field_name: str = Form(""),
-    equals: str = Form(""),
+    lock_match: str = Form("all"),
+    lock_conditions: str = Form(""),
     ignore_field_names: str = Form(""),
     whitelist: str = Form(""),
     lock_editors: str = Form(""),
@@ -400,9 +400,10 @@ def settings_save(
     key = table_key.strip()
     if get_config().by_key(key) is None:
         return HTMLResponse(message_page(user, "未知的表", "配置里没有这张表"), status_code=400)
-    lock: Dict[str, Any] = {}
-    if field_name.strip() and equals.strip():
-        lock = {"field_name": field_name.strip(), "equals": equals.strip()}
+    match = lock_match.strip().lower()
+    if match not in {"all", "any"}:
+        match = "all"
+    lock = {"match": match, "conditions": _parse_lock_conditions(lock_conditions)}
     ignore = _split_list(ignore_field_names)
     names = _split_list(whitelist)
     editors = _split_list(lock_editors)
@@ -485,6 +486,20 @@ def queue_drain(request: Request) -> HTMLResponse:
         return HTMLResponse(message_page(user, "没有权限", "只有管理员能重放队列"), status_code=403)
     drain_once(get_store(), _runtime["parser"], get_config(), _runtime.get("feishu"))
     return RedirectResponse("/settings", status_code=303)
+
+
+def _parse_lock_conditions(value: str) -> list:
+    conditions = []
+    for line in (value or "").splitlines():
+        text = line.strip()
+        if "=" not in text:
+            continue
+        name, equals = text.split("=", 1)
+        name = name.strip()
+        equals = equals.strip()
+        if name and equals:
+            conditions.append({"field_name": name, "equals": equals})
+    return conditions
 
 
 def _split_list(value: str) -> list:

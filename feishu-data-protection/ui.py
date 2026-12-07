@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from ingest import coerce_time
+from ingest import coerce_time, lock_rule
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -276,7 +276,10 @@ def settings_page(
         options.append(
             f"<option value='{escape(table['key'])}'{selected_attr}>{escape(table['name'])}</option>"
         )
-    lock = (setting or {}).get("lock_condition") or {}
+    lock_match, lock_items = lock_rule((setting or {}).get("lock_condition") or {})
+    lock_lines = "\n".join(f"{item['field_name']}={item['equals']}" for item in lock_items)
+    all_selected = " selected" if lock_match != "any" else ""
+    any_selected = " selected" if lock_match == "any" else ""
     rule = (setting or {}).get("update_rule") or {}
     ignore = "\n".join(str(item) for item in (rule.get("ignore_field_names") or []))
     whitelist = "\n".join(str(item) for item in ((setting or {}).get("whitelist") or []))
@@ -301,9 +304,12 @@ def settings_page(
             f"<p class='muted'>正在编辑 {escape(selected)}</p>"
             "<div class='card'><h2>锁定条件</h2>"
             "<div class='toolbar'>"
-            f"<label>字段名<input name='field_name' value='{escape(str(lock.get('field_name') or ''))}'></label>"
-            f"<label>等于<input name='equals' value='{escape(str(lock.get('equals') or ''))}'></label>"
-            "</div><p class='muted'>字段值等于这里时，新快照记为锁定。这本身不修改飞书。</p></div>"
+            "<label>满足方式<select name='lock_match'>"
+            f"<option value='all'{all_selected}>同时满足</option>"
+            f"<option value='any'{any_selected}>满足任一</option>"
+            "</select></label></div>"
+            f"<label>一行一条，字段名=值<textarea name='lock_conditions'>{escape(lock_lines)}</textarea></label>"
+            "<p class='muted'>同时满足时每条都相等才锁定；满足任一时有一条相等就锁定。没有有效条件时不锁定。这本身不修改飞书。</p></div>"
             "<div class='card'><h2>更新规则</h2>"
             f"<label>一行一个字段名<textarea name='ignore_field_names'>{escape(ignore)}</textarea></label>"
             "<p class='muted'>只改了这些字段时不追加新快照。新增和删除仍会记录。</p></div>"
@@ -320,9 +326,11 @@ def settings_page(
         )
     else:
         form = "<div class='card'><p>当前账号只能查看规则。</p></div>"
-    lock_text = ""
-    if lock.get("field_name") or lock.get("equals"):
-        lock_text = f"<p>字段 {escape(str(lock.get('field_name') or ''))} 等于 {escape(str(lock.get('equals') or ''))}</p>"
+    if lock_items:
+        mode = "满足任一" if lock_match == "any" else "同时满足"
+        lock_text = f"<p>{escape(mode)}</p>" + _rule_items(
+            [f"{item['field_name']} 等于 {item['equals']}" for item in lock_items]
+        )
     else:
         lock_text = "<p>未设置</p>"
     readonly = (

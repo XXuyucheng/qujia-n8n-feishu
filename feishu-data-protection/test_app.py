@@ -98,8 +98,8 @@ class AppTests(unittest.TestCase):
             "/settings",
             data={
                 "table_key": "invoice_applications",
-                "field_name": "开票状态",
-                "equals": "已开",
+                "lock_match": "all",
+                "lock_conditions": "开票状态=已开",
                 "ignore_field_names": "备注，附件",
                 "whitelist": "状态",
                 "lock_editors": "ou_admin\n张三",
@@ -108,7 +108,11 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(saved.status_code, 303)
         setting = self.store.get_setting("invoice_applications")
-        self.assertEqual(setting["lock_condition"]["equals"], "已开")
+        self.assertEqual(setting["lock_condition"]["match"], "all")
+        self.assertEqual(
+            setting["lock_condition"]["conditions"],
+            [{"field_name": "开票状态", "equals": "已开"}],
+        )
         self.assertEqual(setting["update_rule"]["ignore_field_names"], ["备注", "附件"])
         self.assertEqual(setting["whitelist"], ["状态"])
         self.assertEqual(setting["lock_editors"], ["ou_admin", "张三"])
@@ -122,6 +126,35 @@ class AppTests(unittest.TestCase):
         self.assertEqual(locked.status_code, 303)
         self.assertEqual(self.feishu.updated, [])
         self.assertEqual(self.store.get_latest("invoice_applications", "recLock")["record_status"], "锁定")
+
+    def test_viewer_sees_any_match_lock_conditions(self):
+        self.login("admin", "admin-pass")
+        saved = self.client.post(
+            "/settings",
+            data={
+                "table_key": "invoice_applications",
+                "lock_match": "any",
+                "lock_conditions": "开票状态=开票中禁止更改\n备注=锁定\n拆不开\n",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(saved.status_code, 303)
+        setting = self.store.get_setting("invoice_applications")
+        self.assertEqual(setting["lock_condition"]["match"], "any")
+        self.assertEqual(
+            setting["lock_condition"]["conditions"],
+            [
+                {"field_name": "开票状态", "equals": "开票中禁止更改"},
+                {"field_name": "备注", "equals": "锁定"},
+            ],
+        )
+        self.client.post("/logout", follow_redirects=False)
+        self.login("viewer", "viewer-pass")
+        rules = self.client.get("/settings")
+        self.assertIn("满足任一", rules.text)
+        self.assertIn("开票状态 等于 开票中禁止更改", rules.text)
+        self.assertIn("备注 等于 锁定", rules.text)
+        self.assertNotIn("<textarea", rules.text)
 
     def test_rules_page_has_whitelist_and_admin_can_add_a_table(self):
         self.login("admin", "admin-pass")
