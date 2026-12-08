@@ -825,6 +825,8 @@ def manual_unlock(store: Any, config: AppConfig, table_key: str, record_id: str,
     record_id = record_id.strip()
     if not record_id:
         raise RestoreError("缺少记录 id")
+    if hasattr(store, "repair_manual_locks"):
+        store.repair_manual_locks()
     latest = store.get_latest(table_key, record_id)
     if not _manually_locked(latest):
         raise RestoreError("这条记录没有手动锁定")

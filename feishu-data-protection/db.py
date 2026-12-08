@@ -9,6 +9,48 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_HOLD_STATUSES = {"锁定", "管理员修改"}
+
+
+def _snapshot_order(row: Dict[str, Any]) -> tuple:
+    return (row.get("changed_at"), row.get("id") or 0)
+
+
+def _manual_hold_still_active(latest: Dict[str, Any], snapshots: List[Dict[str, Any]]) -> bool:
+    if latest.get("record_status") not in _HOLD_STATUSES:
+        return False
+    locks = [
+        row
+        for row in snapshots
+        if row["table_key"] == latest["table_key"]
+        and row["record_id"] == latest["record_id"]
+        and row.get("event_type") == "手动锁定"
+    ]
+    if not locks:
+        return False
+    anchor = max(locks, key=_snapshot_order)
+    anchor_at = _snapshot_order(anchor)
+    for row in snapshots:
+        if row["table_key"] != latest["table_key"] or row["record_id"] != latest["record_id"]:
+            continue
+        if _snapshot_order(row) <= anchor_at:
+            continue
+        if row.get("event_type") == "手动解锁":
+            return False
+        if row.get("event_type") in {"更新", "新增"} and row.get("record_status") == "正常":
+            return False
+    return True
+
+
+def _manual_lock_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "table_key": row["table_key"],
+        "record_id": row["record_id"],
+        "record_status": row.get("record_status") or "",
+        "latest_changed_at": row.get("latest_changed_at"),
+    }
+
+
 def split_sql(script: str) -> List[str]:
     parts: List[str] = []
     buf: List[str] = []
@@ -146,6 +188,28 @@ class MemoryStore:
         if row is None:
             return
         row["manual_locked"] = bool(locked)
+
+    def repair_manual_locks(self) -> int:
+        changed = 0
+        for latest in self.latest.values():
+            if latest.get("manual_locked"):
+                continue
+            if not _manual_hold_still_active(latest, self.snapshots):
+                continue
+            latest["manual_locked"] = True
+            changed += 1
+        return changed
+
+    def list_manual_locks(self) -> List[Dict[str, Any]]:
+        rows = [row for row in self.latest.values() if row.get("manual_locked")]
+        rows.sort(
+            key=lambda item: (
+                item.get("latest_changed_at") or datetime.min.replace(tzinfo=timezone.utc),
+                item["record_id"],
+            ),
+            reverse=True,
+        )
+        return [_manual_lock_view(row) for row in rows]
 
     def find_restore_basis(self, table_key: str, record_id: str) -> Optional[Dict[str, Any]]:
         rows = [
@@ -604,6 +668,60 @@ class PostgresStore:
                 (bool(locked), table_key, record_id),
             )
             conn.commit()
+
+    def repair_manual_locks(self) -> int:
+        with self._connect() as conn:
+            updated = conn.execute(
+                """
+                UPDATE record_latest AS rl
+                SET manual_locked = true
+                WHERE rl.manual_locked = false
+                  AND rl.record_status IN ('锁定', '管理员修改')
+                  AND EXISTS (
+                    SELECT 1
+                    FROM snapshot_event AS lock_row
+                    WHERE lock_row.table_key = rl.table_key
+                      AND lock_row.record_id = rl.record_id
+                      AND lock_row.event_type = '手动锁定'
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM snapshot_event AS newer_lock
+                        WHERE newer_lock.table_key = lock_row.table_key
+                          AND newer_lock.record_id = lock_row.record_id
+                          AND newer_lock.event_type = '手动锁定'
+                          AND (newer_lock.changed_at, newer_lock.id) > (lock_row.changed_at, lock_row.id)
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM snapshot_event AS later
+                        WHERE later.table_key = lock_row.table_key
+                          AND later.record_id = lock_row.record_id
+                          AND (later.changed_at, later.id) > (lock_row.changed_at, lock_row.id)
+                          AND (
+                            later.event_type = '手动解锁'
+                            OR (
+                              later.event_type IN ('更新', '新增')
+                              AND later.record_status = '正常'
+                            )
+                          )
+                      )
+                  )
+                """
+            )
+            conn.commit()
+        return int(updated.rowcount or 0)
+
+    def list_manual_locks(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT table_key, record_id, record_status, latest_changed_at
+                FROM record_latest
+                WHERE manual_locked = true
+                ORDER BY latest_changed_at DESC, record_id DESC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def find_restore_basis(self, table_key: str, record_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:

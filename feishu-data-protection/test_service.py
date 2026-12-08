@@ -410,6 +410,73 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(created["manual_locked"])
         self.assertEqual(created["record_status"], "锁定")
 
+    def _append_lock_snapshot(self, **overrides):
+        now = overrides.pop("changed_at", datetime.now(timezone.utc))
+        advance = overrides.pop("advance_latest", True)
+        row = {
+            "table_key": "invoice_applications",
+            "record_id": "rec1",
+            "raw_payload": {},
+            "fields": {"开票状态": "开票中禁止更改"},
+            "changed_at": now,
+            "changed_by": "ada",
+            "record_status": "锁定",
+            "event_type": "手动锁定",
+            "field_meta_version": None,
+            "source": "手动锁定",
+            "feishu_deleted": False,
+            "predecessor_record_id": None,
+            "received_at": now,
+            "written_at": now,
+            "source_event_id": None,
+        }
+        row.update(overrides)
+        return self.store.append_snapshot_and_latest(row, advance_latest=advance)
+
+    def test_old_manual_lock_without_flag_can_be_unlocked(self):
+        started = datetime.now(timezone.utc)
+        self._append_lock_snapshot(changed_at=started)
+        self._append_lock_snapshot(
+            changed_at=started + timedelta(seconds=1),
+            event_type="非法更改",
+            record_status="正常",
+            source="事件",
+            advance_latest=False,
+        )
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "锁定")
+        self.assertFalse(latest["manual_locked"])
+        self.assertEqual(self.store.repair_manual_locks(), 1)
+        self.assertTrue(self.store.get_latest("invoice_applications", "rec1")["manual_locked"])
+        unlocked = manual_unlock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        released = self.store.get_snapshot(unlocked)
+        self.assertEqual(released["event_type"], "手动解锁")
+        self.assertFalse(self.store.get_latest("invoice_applications", "rec1")["manual_locked"])
+
+    def test_released_manual_lock_is_not_repaired(self):
+        started = datetime.now(timezone.utc)
+        self._append_lock_snapshot(changed_at=started)
+        self._append_lock_snapshot(
+            changed_at=started + timedelta(seconds=1),
+            event_type="更新",
+            record_status="正常",
+            source="事件",
+        )
+        self._append_lock_snapshot(
+            changed_at=started + timedelta(seconds=2),
+            event_type="更新",
+            record_status="锁定",
+            source="事件",
+        )
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "锁定")
+        self.assertFalse(latest["manual_locked"])
+        self.assertEqual(self.store.repair_manual_locks(), 0)
+        self.assertFalse(self.store.get_latest("invoice_applications", "rec1")["manual_locked"])
+        with self.assertRaises(RestoreError) as caught:
+            manual_unlock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        self.assertIn("没有手动锁定", str(caught.exception))
+
     def test_restore_existing_record_updates_feishu(self):
         handle_listener_event(self.store, self.parser, self.config, event_payload())
         original = self.store.snapshots[0]

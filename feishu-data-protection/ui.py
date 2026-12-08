@@ -237,11 +237,39 @@ def restore_page(user: Dict[str, Any], preview: Dict[str, Any], snapshot_id: int
     return page("恢复预览", body, user)
 
 
-def lock_page(user: Dict[str, Any], tables: List[Dict[str, str]], error: str = "") -> str:
+def lock_page(
+    user: Dict[str, Any],
+    tables: List[Dict[str, str]],
+    error: str = "",
+    locks: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     options = []
     for table in tables:
         options.append(f"<option value='{escape(table['key'])}'>{escape(table['name'])}</option>")
     message = f"<p class='error'>{escape(error)}</p>" if error else ""
+    names = {table["key"]: table["name"] for table in tables}
+    held = list(locks or [])
+    if held:
+        lock_rows = []
+        for row in held:
+            table_key = str(row.get("table_key") or "")
+            record_id = str(row.get("record_id") or "")
+            href = f"/records/{quote(table_key)}/{quote(record_id)}"
+            lock_rows.append(
+                "<tr>"
+                f"<td>{escape(names.get(table_key, table_key))}</td>"
+                f"<td><a href='{href}'>{escape(record_id)}</a></td>"
+                f"<td>{status_pill(str(row.get('record_status') or ''))}</td>"
+                f"<td>{fmt_dt(row.get('latest_changed_at'))}</td>"
+                "<td><form method='post' action='/lock/unlock'>"
+                f"<input type='hidden' name='table_key' value='{escape(table_key)}'>"
+                f"<input type='hidden' name='record_id' value='{escape(record_id)}'>"
+                "<button type='submit'>解锁</button></form></td>"
+                "</tr>"
+            )
+        lock_table = "".join(lock_rows)
+    else:
+        lock_table = "<tr><td colspan='5'>没有手动锁定的记录</td></tr>"
     body = (
         "<h1>手动锁定</h1>"
         "<p>手动锁定的锁定角色是管理员。锁定只写在快照库里，不改飞书字段。"
@@ -249,6 +277,10 @@ def lock_page(user: Dict[str, Any], tables: List[Dict[str, str]], error: str = "
         "其他人的改动和删除会按锁定版本打回，即使这张表没有打开自动回写。"
         "字段不再满足锁定条件也不会解除，只能在下面手动解锁。</p>"
         + message
+        + "<div class='card'><h2>已手动锁定</h2>"
+        "<table><tr><th>表</th><th>记录</th><th>状态</th><th>最近变动</th><th></th></tr>"
+        + lock_table
+        + "</table></div>"
         + "<div class='card'><h2>锁定</h2><form method='post' action='/lock' class='stack'>"
         f"<label>表<select name='table_key'>{''.join(options)}</select></label>"
         "<label>记录 id<input name='record_id'></label>"

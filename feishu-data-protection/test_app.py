@@ -136,6 +136,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual(locked.status_code, 303)
         self.assertEqual(self.feishu.updated, [])
         self.assertTrue(self.store.get_latest("invoice_applications", "recLock")["manual_locked"])
+        listed = self.client.get("/lock")
+        self.assertIn("已手动锁定", listed.text)
+        self.assertIn("recLock", listed.text)
+        self.assertIn("action='/lock/unlock'", listed.text)
+        self.assertNotIn("没有手动锁定的记录", listed.text)
         released = self.client.post(
             "/lock/unlock",
             data={"table_key": "invoice_applications", "record_id": "recLock"},
@@ -145,6 +150,43 @@ class AppTests(unittest.TestCase):
         latest = self.store.get_latest("invoice_applications", "recLock")
         self.assertFalse(latest["manual_locked"])
         self.assertEqual(latest["record_status"], "正常")
+        self.assertIn("没有手动锁定的记录", self.client.get("/lock").text)
+
+    def test_lock_page_lists_an_old_manual_lock_and_can_unlock_it(self):
+        now = datetime.now(timezone.utc)
+        self.store.append_snapshot_and_latest(
+            {
+                "table_key": "invoice_applications",
+                "record_id": "recOld",
+                "raw_payload": {},
+                "fields": {"开票状态": "开票中禁止更改"},
+                "changed_at": now,
+                "changed_by": "ada",
+                "record_status": "锁定",
+                "event_type": "手动锁定",
+                "field_meta_version": None,
+                "source": "手动锁定",
+                "feishu_deleted": False,
+                "predecessor_record_id": None,
+                "received_at": now,
+                "written_at": now,
+                "source_event_id": None,
+            }
+        )
+        self.assertFalse(self.store.get_latest("invoice_applications", "recOld")["manual_locked"])
+        self.login("admin", "admin-pass")
+        page = self.client.get("/lock")
+        self.assertIn("发票申请", page.text)
+        self.assertIn("recOld", page.text)
+        self.assertIn("value='recOld'", page.text)
+        self.assertTrue(self.store.get_latest("invoice_applications", "recOld")["manual_locked"])
+        released = self.client.post(
+            "/lock/unlock",
+            data={"table_key": "invoice_applications", "record_id": "recOld"},
+            follow_redirects=False,
+        )
+        self.assertEqual(released.status_code, 303)
+        self.assertFalse(self.store.get_latest("invoice_applications", "recOld")["manual_locked"])
 
     def test_viewer_sees_any_match_lock_conditions(self):
         self.login("admin", "admin-pass")

@@ -88,6 +88,7 @@ def init_from_env() -> None:
         raise RuntimeError("SNAPSHOT_DATABASE_URL is required")
     store = PostgresStore(dsn)
     store.migrate()
+    store.repair_manual_locks()
     config = load_config()
     seed_settings(store, config)
     seed_protected_tables(store, config)
@@ -336,12 +337,18 @@ def _require_lock_admin(request: Request) -> Optional[HTMLResponse]:
     return None
 
 
+def _render_lock_page(user: Dict[str, Any], error: str = "") -> str:
+    store = get_store()
+    store.repair_manual_locks()
+    return lock_page(user, table_choices(), error, store.list_manual_locks())
+
+
 @app.get("/lock", response_class=HTMLResponse)
 def lock_form(request: Request) -> HTMLResponse:
     denied = _require_lock_admin(request)
     if denied is not None:
         return denied
-    return HTMLResponse(lock_page(current_user(request), table_choices()))
+    return HTMLResponse(_render_lock_page(current_user(request)))
 
 
 @app.post("/lock", response_class=HTMLResponse)
@@ -363,7 +370,7 @@ def lock_submit(
             str(user["username"]),
         )
     except RestoreError as exc:
-        return HTMLResponse(lock_page(user, table_choices(), str(exc)), status_code=400)
+        return HTMLResponse(_render_lock_page(user, str(exc)), status_code=400)
     return RedirectResponse(f"/snapshots/{snapshot_id}", status_code=303)
 
 
@@ -386,7 +393,7 @@ def lock_unlock(
             str(user["username"]),
         )
     except RestoreError as exc:
-        return HTMLResponse(lock_page(user, table_choices(), str(exc)), status_code=400)
+        return HTMLResponse(_render_lock_page(user, str(exc)), status_code=400)
     return RedirectResponse(f"/snapshots/{snapshot_id}", status_code=303)
 
 
