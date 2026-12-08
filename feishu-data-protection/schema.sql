@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS snapshot_event (
     changed_at timestamptz NOT NULL,
     changed_by text NOT NULL DEFAULT '',
     record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除')),
-    event_type text NOT NULL CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '非法更改')),
+    event_type text NOT NULL CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '手动解锁', '非法更改')),
     field_meta_version integer,
     source text NOT NULL CHECK (source IN ('事件', '定时同步', '手动锁定', '一键恢复')),
     feishu_deleted boolean NOT NULL DEFAULT false,
@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS record_latest (
     record_status text NOT NULL CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除')),
     predecessor_record_id text,
     restore_basis_id bigint,
+    manual_locked boolean NOT NULL DEFAULT false,
     PRIMARY KEY (table_key, record_id)
 );
 
@@ -89,13 +90,14 @@ CREATE TABLE IF NOT EXISTS protection_setting (
 ALTER TABLE protection_setting ADD COLUMN IF NOT EXISTS writeback_enabled boolean NOT NULL DEFAULT false;
 ALTER TABLE protection_setting ADD COLUMN IF NOT EXISTS lock_editors jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE record_latest ADD COLUMN IF NOT EXISTS restore_basis_id bigint;
+ALTER TABLE record_latest ADD COLUMN IF NOT EXISTS manual_locked boolean NOT NULL DEFAULT false;
 
 ALTER TABLE snapshot_event DROP CONSTRAINT IF EXISTS snapshot_event_record_status_check;
 ALTER TABLE snapshot_event ADD CONSTRAINT snapshot_event_record_status_check
     CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除'));
 ALTER TABLE snapshot_event DROP CONSTRAINT IF EXISTS snapshot_event_event_type_check;
 ALTER TABLE snapshot_event ADD CONSTRAINT snapshot_event_event_type_check
-    CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '非法更改'));
+    CHECK (event_type IN ('新增', '更新', '删除', '恢复', '手动锁定', '手动解锁', '非法更改'));
 ALTER TABLE record_latest DROP CONSTRAINT IF EXISTS record_latest_record_status_check;
 ALTER TABLE record_latest ADD CONSTRAINT record_latest_record_status_check
     CHECK (record_status IN ('正常', '锁定', '更新中', '已删除', '恢复中', '管理员修改', '管理员删除'));
@@ -119,12 +121,16 @@ CREATE TABLE IF NOT EXISTS rollback_audit (
     target_snapshot_id bigint,
     operator_name text NOT NULL,
     operated_at timestamptz NOT NULL,
-    operation_type text NOT NULL CHECK (operation_type IN ('锁定回写', '一键恢复', '手动锁定')),
+    operation_type text NOT NULL CHECK (operation_type IN ('锁定回写', '一键恢复', '手动锁定', '手动解锁')),
     diff jsonb NOT NULL DEFAULT '{}'::jsonb,
     status text NOT NULL,
     unwritable_fields jsonb NOT NULL DEFAULT '[]'::jsonb,
     error text
 );
+
+ALTER TABLE rollback_audit DROP CONSTRAINT IF EXISTS rollback_audit_operation_type_check;
+ALTER TABLE rollback_audit ADD CONSTRAINT rollback_audit_operation_type_check
+    CHECK (operation_type IN ('锁定回写', '一键恢复', '手动锁定', '手动解锁'));
 
 CREATE INDEX IF NOT EXISTS rollback_audit_record_idx
     ON rollback_audit (table_key, record_id, operated_at DESC);

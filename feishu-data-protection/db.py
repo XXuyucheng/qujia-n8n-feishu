@@ -113,6 +113,7 @@ class MemoryStore:
             "record_status": snapshot["record_status"],
             "predecessor_record_id": snapshot["predecessor_record_id"],
             "restore_basis_id": previous.get("restore_basis_id"),
+            "manual_locked": bool(previous.get("manual_locked")),
         }
         return int(snapshot["id"]), True
 
@@ -139,6 +140,12 @@ class MemoryStore:
         if row is None:
             return
         row["restore_basis_id"] = None if snapshot_id is None else int(snapshot_id)
+
+    def set_manual_locked(self, table_key: str, record_id: str, locked: bool) -> None:
+        row = self.latest.get((table_key, record_id))
+        if row is None:
+            return
+        row["manual_locked"] = bool(locked)
 
     def find_restore_basis(self, table_key: str, record_id: str) -> Optional[Dict[str, Any]]:
         rows = [
@@ -583,6 +590,18 @@ class PostgresStore:
                 WHERE table_key = %s AND record_id = %s
                 """,
                 (None if snapshot_id is None else int(snapshot_id), table_key, record_id),
+            )
+            conn.commit()
+
+    def set_manual_locked(self, table_key: str, record_id: str, locked: bool) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE record_latest
+                SET manual_locked = %s
+                WHERE table_key = %s AND record_id = %s
+                """,
+                (bool(locked), table_key, record_id),
             )
             conn.commit()
 

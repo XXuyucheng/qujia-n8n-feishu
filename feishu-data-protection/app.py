@@ -28,6 +28,7 @@ from service import (
     handle_listener_event,
     history,
     manual_lock,
+    manual_unlock,
     merge_config,
     seed_protected_tables,
     seed_settings,
@@ -326,14 +327,21 @@ def restore_confirm(snapshot_id: int, request: Request) -> HTMLResponse:
     return RedirectResponse(f"/records/{table_key}/{target}", status_code=303)
 
 
-@app.get("/lock", response_class=HTMLResponse)
-def lock_form(request: Request) -> HTMLResponse:
+def _require_lock_admin(request: Request) -> Optional[HTMLResponse]:
     user = current_user(request)
     if user is None:
         return redirect_login()
-    if not role_allows(user["role"], "operator"):
-        return HTMLResponse(message_page(user, "没有权限", "查询账号不能手动锁定"), status_code=403)
-    return HTMLResponse(lock_page(user, table_choices()))
+    if not role_allows(user["role"], "admin"):
+        return HTMLResponse(message_page(user, "没有权限", "只有管理员可以手动锁定或解锁"), status_code=403)
+    return None
+
+
+@app.get("/lock", response_class=HTMLResponse)
+def lock_form(request: Request) -> HTMLResponse:
+    denied = _require_lock_admin(request)
+    if denied is not None:
+        return denied
+    return HTMLResponse(lock_page(current_user(request), table_choices()))
 
 
 @app.post("/lock", response_class=HTMLResponse)
@@ -342,13 +350,35 @@ def lock_submit(
     table_key: str = Form(""),
     record_id: str = Form(""),
 ) -> HTMLResponse:
+    denied = _require_lock_admin(request)
+    if denied is not None:
+        return denied
     user = current_user(request)
-    if user is None:
-        return redirect_login()
-    if not role_allows(user["role"], "operator"):
-        return HTMLResponse(message_page(user, "没有权限", "查询账号不能手动锁定"), status_code=403)
     try:
         snapshot_id = manual_lock(
+            get_store(),
+            get_config(),
+            table_key.strip(),
+            record_id.strip(),
+            str(user["username"]),
+        )
+    except RestoreError as exc:
+        return HTMLResponse(lock_page(user, table_choices(), str(exc)), status_code=400)
+    return RedirectResponse(f"/snapshots/{snapshot_id}", status_code=303)
+
+
+@app.post("/lock/unlock", response_class=HTMLResponse)
+def lock_unlock(
+    request: Request,
+    table_key: str = Form(""),
+    record_id: str = Form(""),
+) -> HTMLResponse:
+    denied = _require_lock_admin(request)
+    if denied is not None:
+        return denied
+    user = current_user(request)
+    try:
+        snapshot_id = manual_unlock(
             get_store(),
             get_config(),
             table_key.strip(),

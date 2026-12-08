@@ -69,8 +69,8 @@ def page(title: str, body: str, user: Optional[Dict[str, Any]]) -> str:
             "<a href='/'>快照</a>"
             "<a href='/tables'>保护的表</a>"
             "<a href='/settings'>规则</a>"
-            "<a href='/lock'>手动锁定</a>"
-            "<a href='/audits'>操作记录</a>"
+            + ("<a href='/lock'>手动锁定</a>" if user.get("role") == "admin" else "")
+            + "<a href='/audits'>操作记录</a>"
             f"<span class='muted'>{escape(user['username'])} · {escape(user['role'])}</span>"
             "<form method='post' action='/logout' style='display:inline'>"
             "<button class='ghost' type='submit'>退出</button></form>"
@@ -244,12 +244,20 @@ def lock_page(user: Dict[str, Any], tables: List[Dict[str, str]], error: str = "
     message = f"<p class='error'>{escape(error)}</p>" if error else ""
     body = (
         "<h1>手动锁定</h1>"
-        "<p>这里只在快照库追加一版状态为锁定的快照，不修改飞书里的字段。之后如果这张表开了自动回写，人员名单和字段白名单以外的改动会按这一版打回。</p>"
+        "<p>手动锁定的锁定角色是管理员。锁定只写在快照库里，不改飞书字段。"
+        "可修改锁定记录的人员可以修改或删除这条记录：修改记为管理员修改，删除记为管理员删除且不会重建。"
+        "其他人的改动和删除会按锁定版本打回，即使这张表没有打开自动回写。"
+        "字段不再满足锁定条件也不会解除，只能在下面手动解锁。</p>"
         + message
-        + "<form method='post' action='/lock' class='stack'>"
+        + "<div class='card'><h2>锁定</h2><form method='post' action='/lock' class='stack'>"
         f"<label>表<select name='table_key'>{''.join(options)}</select></label>"
         "<label>记录 id<input name='record_id'></label>"
-        "<button type='submit'>锁定</button></form>"
+        "<button type='submit'>锁定</button></form></div>"
+        "<div class='card'><h2>手动解锁</h2>"
+        "<form method='post' action='/lock/unlock' class='stack'>"
+        f"<label>表<select name='table_key'>{''.join(options)}</select></label>"
+        "<label>记录 id<input name='record_id'></label>"
+        "<button type='submit'>解锁</button></form></div>"
     )
     return page("手动锁定", body, user)
 
@@ -309,7 +317,7 @@ def settings_page(
             f"<option value='any'{any_selected}>满足任一</option>"
             "</select></label></div>"
             f"<label>一行一条，字段名=值<textarea name='lock_conditions'>{escape(lock_lines)}</textarea></label>"
-            "<p class='muted'>同时满足时每条都相等才锁定；满足任一时有一条相等就锁定。没有有效条件时不锁定。这本身不修改飞书。</p></div>"
+            "<p class='muted'>同时满足时每条都相等才锁定；满足任一时有一条相等就锁定。没有有效条件时不锁定。这本身不修改飞书。手动锁定不受这些条件影响，只能在手动锁定页面解除。</p></div>"
             "<div class='card'><h2>更新规则</h2>"
             f"<label>一行一个字段名<textarea name='ignore_field_names'>{escape(ignore)}</textarea></label>"
             "<p class='muted'>只改了这些字段时不追加新快照。新增和删除仍会记录。</p></div>"
@@ -318,9 +326,10 @@ def settings_page(
             "<p class='muted'>记录已锁定时，只有这些字段的改动会留下，并成为新的恢复目标。锁定字段不在字段白名单里时，把它改走也会被打回。</p></div>"
             "<div class='card'><h2>可修改锁定记录的人员</h2>"
             f"<label>一行一个 open_id 或姓名<textarea name='lock_editors'>{escape(editors)}</textarea></label>"
-            "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。</p></div>"
+            "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。手动锁定也按这套规则处理。</p></div>"
             "<div class='card'><h2>自动锁定回写</h2>"
             f"<label class='check'><input type='checkbox' name='writeback_enabled' value='1'{checked}>开启后，人员名单之外、字段白名单之外的改动，以及人员名单以外的删除，会写回恢复目标</label>"
+            "<p class='muted'>手动锁定不看这个开关。锁定之后，名单以外的改动和删除仍会写回。</p>"
             + invoice_note
             + "<p><button type='submit'>保存</button></p></div></form>"
         )
@@ -336,7 +345,7 @@ def settings_page(
     readonly = (
         "<div class='card'><h2>锁定条件</h2>"
         + lock_text
-        + "<p class='muted'>字段值等于这里时，新快照记为锁定。这本身不修改飞书。</p></div>"
+        + "<p class='muted'>字段值等于这里时，新快照记为锁定。这本身不修改飞书。手动锁定不受这些条件影响，只能在手动锁定页面解除。</p></div>"
         "<div class='card'><h2>更新规则</h2>"
         + _rule_items(rule.get("ignore_field_names") or [])
         + "<p class='muted'>只改了这些字段时不追加新快照。新增和删除仍会记录。</p></div>"
@@ -345,7 +354,7 @@ def settings_page(
         + "<p class='muted'>记录已锁定时，只有这些字段的改动会留下，并成为新的恢复目标。锁定字段不在字段白名单里时，把它改走也会被打回。</p></div>"
         "<div class='card'><h2>可修改锁定记录的人员</h2>"
         + _rule_items((setting or {}).get("lock_editors") or [])
-        + "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。</p></div>"
+        + "<p class='muted'>名单里的人修改锁定记录时会留下，这条快照记为管理员修改，并成为之后的恢复目标。名单内的人删除锁定记录时记为管理员删除，不重建；其他人的删除仍会重建。手动锁定也按这套规则处理。</p></div>"
     )
     queue = ["<h2>解析队列</h2><table><tr><th>id</th><th>表</th><th>记录</th><th>状态</th><th>重试</th><th>错误</th></tr>"]
     for row in queue_rows:

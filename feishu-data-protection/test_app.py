@@ -92,7 +92,7 @@ class AppTests(unittest.TestCase):
         self.assertIn("未设置", rules.text)
         self.assertNotIn("<textarea", rules.text)
 
-    def test_admin_updates_rules_and_operator_can_lock(self):
+    def test_admin_updates_rules_and_only_admin_can_lock(self):
         self.login("admin", "admin-pass")
         saved = self.client.post(
             "/settings",
@@ -118,6 +118,16 @@ class AppTests(unittest.TestCase):
         self.assertEqual(setting["lock_editors"], ["ou_admin", "张三"])
         self.client.post("/logout", follow_redirects=False)
         self.login("op", "op-pass")
+        denied = self.client.post(
+            "/lock",
+            data={"table_key": "invoice_applications", "record_id": "recLock"},
+            follow_redirects=False,
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn("href='/lock'", self.client.get("/").text)
+        self.client.post("/logout", follow_redirects=False)
+        self.login("admin", "admin-pass")
+        self.assertIn("手动解锁", self.client.get("/lock").text)
         locked = self.client.post(
             "/lock",
             data={"table_key": "invoice_applications", "record_id": "recLock"},
@@ -125,7 +135,16 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(locked.status_code, 303)
         self.assertEqual(self.feishu.updated, [])
-        self.assertEqual(self.store.get_latest("invoice_applications", "recLock")["record_status"], "锁定")
+        self.assertTrue(self.store.get_latest("invoice_applications", "recLock")["manual_locked"])
+        released = self.client.post(
+            "/lock/unlock",
+            data={"table_key": "invoice_applications", "record_id": "recLock"},
+            follow_redirects=False,
+        )
+        self.assertEqual(released.status_code, 303)
+        latest = self.store.get_latest("invoice_applications", "recLock")
+        self.assertFalse(latest["manual_locked"])
+        self.assertEqual(latest["record_status"], "正常")
 
     def test_viewer_sees_any_match_lock_conditions(self):
         self.login("admin", "admin-pass")

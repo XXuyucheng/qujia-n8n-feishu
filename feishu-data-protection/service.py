@@ -293,6 +293,10 @@ def _remember_meta(store: Any, table_key: str, meta: Dict[str, Any], parsed_vers
     return int(version)
 
 
+def _manually_locked(previous: Optional[Dict[str, Any]]) -> bool:
+    return bool(previous and previous.get("manual_locked"))
+
+
 def _lock_decision(
     store: Any,
     setting: Optional[Dict[str, Any]],
@@ -302,11 +306,17 @@ def _lock_decision(
     previous: Optional[Dict[str, Any]],
     feishu: Any = None,
 ) -> Dict[str, Any]:
-    if not setting or not setting.get("writeback_enabled"):
+    manual = _manually_locked(previous)
+    if not manual and (not setting or not setting.get("writeback_enabled")):
         return {"kind": "keep"}
     basis = _load_basis(store, previous)
     if basis is None or basis.get("record_status") not in BASIS_STATUSES:
-        return {"kind": "keep"}
+        if not manual:
+            return {"kind": "keep"}
+        if previous and previous.get("latest_snapshot_id"):
+            basis = store.get_snapshot(int(previous["latest_snapshot_id"]))
+        if basis is None:
+            return {"kind": "keep"}
     editor = _editor_allowed(store, setting, str(action.get("changed_by") or ""), feishu)
     if action["action"] == "record_deleted":
         if editor:
@@ -336,6 +346,7 @@ def _revert_to_basis(
     basis: Dict[str, Any],
     action: Dict[str, Any],
     create: bool,
+    manual: bool = False,
 ) -> None:
     table = config.by_key(table_key) if config is not None else None
     meta_row = store.get_field_meta(table_key, basis.get("field_meta_version"))
@@ -367,7 +378,15 @@ def _revert_to_basis(
     try:
         if create:
             new_id = feishu.create_record(table.app_token, table.table_id, fields)
-            _append_restored_snapshot(store, table_key, new_id, basis, fields, predecessor=action["record_id"])
+            _append_restored_snapshot(
+                store,
+                table_key,
+                new_id,
+                basis,
+                fields,
+                predecessor=action["record_id"],
+                manual=manual,
+            )
             store.update_audit(
                 audit_id,
                 status="成功",
@@ -376,7 +395,7 @@ def _revert_to_basis(
             )
         else:
             feishu.update_record(table.app_token, table.table_id, action["record_id"], fields)
-            _append_restored_snapshot(store, table_key, action["record_id"], basis, fields)
+            _append_restored_snapshot(store, table_key, action["record_id"], basis, fields, manual=manual)
             store.update_audit(audit_id, status="成功")
     except Exception as exc:
         store.update_audit(audit_id, status="失败", error=str(exc))
@@ -389,6 +408,7 @@ def _append_restored_snapshot(
     basis: Dict[str, Any],
     fields: Dict[str, Any],
     predecessor: Optional[str] = None,
+    manual: bool = False,
 ) -> None:
     now = datetime.now(timezone.utc)
     store.append_snapshot_and_latest(
@@ -411,6 +431,8 @@ def _append_restored_snapshot(
         }
     )
     store.set_restore_basis(table_key, record_id, basis["id"])
+    if manual:
+        store.set_manual_locked(table_key, record_id, True)
 
 
 def finalize_action(
@@ -437,6 +459,7 @@ def finalize_action(
     version = _remember_meta(store, table_key, meta, parsed.get("field_meta_version"))
     parsed_fields = parsed.get("object") or {}
     previous = store.get_latest(table_key, action["record_id"])
+    manual = _manually_locked(previous)
     decision = _lock_decision(store, setting, action, parsed_fields, meta.get("fields") or [], previous, feishu)
     if decision["kind"] == "echo":
         return "skipped"
@@ -453,6 +476,10 @@ def finalize_action(
         computed = record_status_for(action["action"], parsed_fields, lock)
         status_override = "正常" if computed in BASIS_STATUSES else computed
         advance = False
+    elif manual and decision["kind"] == "keep" and action["action"] != "record_deleted":
+        computed = record_status_for(action["action"], parsed_fields, lock)
+        if computed not in BASIS_STATUSES:
+            status_override = "锁定"
     outcome, snapshot_id = _write_snapshot(
         store,
         table_key,
@@ -477,8 +504,13 @@ def finalize_action(
             decision["basis"],
             action,
             create=decision["kind"] == "revert_delete",
+            manual=manual,
         )
+        if manual and decision["kind"] == "revert_delete":
+            store.set_manual_locked(table_key, action["record_id"], False)
         return "reverted"
+    if manual and decision["kind"] == "admin_delete":
+        store.set_manual_locked(table_key, action["record_id"], False)
     return outcome
 
 
@@ -680,9 +712,10 @@ def confirm_restore(store: Any, feishu: Any, config: AppConfig, snapshot_id: int
             predecessor = None
             record_id = snap["record_id"]
         setting = store.get_setting(snap["table_key"])
-        status = "锁定" if lock_matches(snap.get("fields") or {}, _lock_condition(setting)) else "正常"
+        held = _manually_locked(store.get_latest(snap["table_key"], snap["record_id"]))
+        status = "锁定" if held or lock_matches(snap.get("fields") or {}, _lock_condition(setting)) else "正常"
         now = datetime.now(timezone.utc)
-        store.append_snapshot_and_latest(
+        restored_id, _created = store.append_snapshot_and_latest(
             {
                 "table_key": snap["table_key"],
                 "record_id": record_id,
@@ -701,7 +734,13 @@ def confirm_restore(store: Any, feishu: Any, config: AppConfig, snapshot_id: int
                 "source_event_id": None,
             }
         )
-        if status == "锁定":
+        if held:
+            store.set_manual_locked(snap["table_key"], record_id, True)
+            store.set_restore_basis(snap["table_key"], record_id, int(restored_id))
+            if preview["mode"] == "create":
+                store.set_manual_locked(snap["table_key"], snap["record_id"], False)
+                store.set_restore_basis(snap["table_key"], snap["record_id"], None)
+        elif status == "锁定":
             store.set_restore_basis(snap["table_key"], record_id, snap["id"])
         else:
             store.set_restore_basis(snap["table_key"], record_id, None)
@@ -764,6 +803,7 @@ def manual_lock(store: Any, config: AppConfig, table_key: str, record_id: str, o
         }
     )
     store.set_restore_basis(table_key, record_id, snapshot_id)
+    store.set_manual_locked(table_key, record_id, True)
     store.insert_audit(
         {
             "table_key": table_key,
@@ -772,6 +812,54 @@ def manual_lock(store: Any, config: AppConfig, table_key: str, record_id: str, o
             "operator_name": operator,
             "operation_type": "手动锁定",
             "diff": {"locked_snapshot_id": snapshot_id},
+            "status": "成功",
+            "unwritable_fields": [],
+        }
+    )
+    return snapshot_id
+
+
+def manual_unlock(store: Any, config: AppConfig, table_key: str, record_id: str, operator: str) -> int:
+    if config.by_key(table_key) is None:
+        raise RestoreError("配置里没有这张表")
+    record_id = record_id.strip()
+    if not record_id:
+        raise RestoreError("缺少记录 id")
+    latest = store.get_latest(table_key, record_id)
+    if not _manually_locked(latest):
+        raise RestoreError("这条记录没有手动锁定")
+    fields = latest.get("latest_fields") or {}
+    current = store.get_snapshot(latest["latest_snapshot_id"])
+    now = datetime.now(timezone.utc)
+    snapshot_id, _created = store.append_snapshot_and_latest(
+        {
+            "table_key": table_key,
+            "record_id": record_id,
+            "raw_payload": (current or {}).get("raw_payload") or {},
+            "fields": fields,
+            "changed_at": now,
+            "changed_by": operator,
+            "record_status": "正常",
+            "event_type": "手动解锁",
+            "field_meta_version": (current or {}).get("field_meta_version"),
+            "source": "手动锁定",
+            "feishu_deleted": bool(latest.get("feishu_deleted")),
+            "predecessor_record_id": latest.get("predecessor_record_id"),
+            "received_at": now,
+            "written_at": now,
+            "source_event_id": None,
+        }
+    )
+    store.set_restore_basis(table_key, record_id, None)
+    store.set_manual_locked(table_key, record_id, False)
+    store.insert_audit(
+        {
+            "table_key": table_key,
+            "record_id": record_id,
+            "target_snapshot_id": snapshot_id,
+            "operator_name": operator,
+            "operation_type": "手动解锁",
+            "diff": {"unlocked_snapshot_id": snapshot_id},
             "status": "成功",
             "unwritable_fields": [],
         }

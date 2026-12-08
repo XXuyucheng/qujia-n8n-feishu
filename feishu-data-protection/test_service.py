@@ -11,6 +11,7 @@ from service import (
     handle_listener_event,
     history,
     manual_lock,
+    manual_unlock,
     seed_settings,
 )
 
@@ -223,7 +224,191 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.feishu.updated, [])
         self.assertEqual(self.feishu.created, [])
         self.assertEqual(self.store.list_audits()[0]["operation_type"], "手动锁定")
-        self.assertEqual(self.store.get_latest("invoice_applications", "rec1")["restore_basis_id"], snapshot_id)
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["restore_basis_id"], snapshot_id)
+        self.assertTrue(latest["manual_locked"])
+
+    def test_manual_lock_is_an_admin_lock_until_ui_unlock(self):
+        self.store.upsert_setting(
+            "invoice_applications",
+            {"field_name": "开票状态", "equals": "开票中禁止更改"},
+            {"ignore_field_names": []},
+            ["备注"],
+            "tester",
+            writeback_enabled=True,
+            lock_editors=["阿铭"],
+        )
+        handle_listener_event(self.store, self.parser, self.config, event_payload(), self.feishu)
+        manual_lock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        edited = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-admin-edit",
+                before=[
+                    {"field_id": "fldStatus", "field_value": "optLock"},
+                    {"field_id": "fldNote", "field_value": "新备注"},
+                ],
+                after=[
+                    {"field_id": "fldStatus", "field_value": "已开"},
+                    {"field_id": "fldNote", "field_value": "管理员改过"},
+                ],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(edited["written"], 1)
+        self.assertEqual(self.feishu.updated, [])
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "管理员修改")
+        self.assertTrue(latest["manual_locked"])
+        self.assertEqual(latest["latest_fields"]["开票状态"], "已开")
+        kept = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-note",
+                operator={"name": "路人"},
+                before=[
+                    {"field_id": "fldStatus", "field_value": "已开"},
+                    {"field_id": "fldNote", "field_value": "管理员改过"},
+                ],
+                after=[
+                    {"field_id": "fldStatus", "field_value": "已开"},
+                    {"field_id": "fldNote", "field_value": "只改备注"},
+                ],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(kept["written"], 1)
+        self.assertEqual(self.feishu.updated, [])
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "锁定")
+        self.assertTrue(latest["manual_locked"])
+        self.assertEqual(latest["latest_fields"]["备注"], "只改备注")
+        bounced = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-bounce",
+                operator={"name": "路人"},
+                before=[
+                    {"field_id": "fldStatus", "field_value": "已开"},
+                    {"field_id": "fldNote", "field_value": "只改备注"},
+                ],
+                after=[
+                    {"field_id": "fldStatus", "field_value": "别人改状态"},
+                    {"field_id": "fldNote", "field_value": "只改备注"},
+                ],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(bounced["reverted"], 1)
+        self.assertEqual(len(self.feishu.updated), 1)
+        self.assertTrue(self.store.get_latest("invoice_applications", "rec1")["manual_locked"])
+        unlocked = manual_unlock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        released = self.store.get_snapshot(unlocked)
+        self.assertEqual(released["event_type"], "手动解锁")
+        self.assertEqual(released["record_status"], "正常")
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertFalse(latest["manual_locked"])
+        self.assertIsNone(latest["restore_basis_id"])
+        self.assertEqual(latest["record_status"], "正常")
+        self.assertTrue(any(row["operation_type"] == "手动解锁" for row in self.store.list_audits()))
+        after = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-after",
+                operator={"name": "路人"},
+                before=[
+                    {"field_id": "fldStatus", "field_value": "已开"},
+                    {"field_id": "fldNote", "field_value": "只改备注"},
+                ],
+                after=[
+                    {"field_id": "fldStatus", "field_value": "再改一次"},
+                    {"field_id": "fldNote", "field_value": "只改备注"},
+                ],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(after["written"], 1)
+        self.assertEqual(len(self.feishu.updated), 1)
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertFalse(latest["manual_locked"])
+        self.assertEqual(latest["record_status"], "正常")
+
+    def test_manual_lock_editor_delete_is_not_recreated(self):
+        self.store.upsert_setting(
+            "invoice_applications",
+            {"field_name": "开票状态", "equals": "开票中禁止更改"},
+            {"ignore_field_names": []},
+            [],
+            "tester",
+            writeback_enabled=False,
+            lock_editors=["阿铭"],
+        )
+        handle_listener_event(self.store, self.parser, self.config, event_payload(), self.feishu)
+        manual_lock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        deleted = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-admin-del",
+                action="record_deleted",
+                before=[
+                    {"field_id": "fldStatus", "field_value": "optLock"},
+                    {"field_id": "fldNote", "field_value": "新备注"},
+                ],
+                after=[],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(deleted["written"], 1)
+        self.assertEqual(self.feishu.created, [])
+        latest = self.store.get_latest("invoice_applications", "rec1")
+        self.assertEqual(latest["record_status"], "管理员删除")
+        self.assertFalse(latest["manual_locked"])
+        self.assertIsNone(latest["restore_basis_id"])
+
+    def test_manual_lock_other_delete_recreates_and_stays_manual(self):
+        self.store.upsert_setting(
+            "invoice_applications",
+            {"field_name": "开票状态", "equals": "开票中禁止更改"},
+            {"ignore_field_names": []},
+            [],
+            "tester",
+            writeback_enabled=False,
+            lock_editors=["阿铭"],
+        )
+        handle_listener_event(self.store, self.parser, self.config, event_payload(), self.feishu)
+        manual_lock(self.store, self.config, "invoice_applications", "rec1", "ada")
+        deleted = handle_listener_event(
+            self.store,
+            self.parser,
+            self.config,
+            event_payload(
+                event_id="evt-other-del",
+                action="record_deleted",
+                operator={"name": "路人"},
+                before=[
+                    {"field_id": "fldStatus", "field_value": "optLock"},
+                    {"field_id": "fldNote", "field_value": "新备注"},
+                ],
+                after=[],
+            ),
+            self.feishu,
+        )
+        self.assertEqual(deleted["reverted"], 1)
+        self.assertEqual(self.feishu.created[0]["备注"], "新备注")
+        self.assertFalse(self.store.get_latest("invoice_applications", "rec1")["manual_locked"])
+        created = self.store.get_latest("invoice_applications", "recNew")
+        self.assertTrue(created["manual_locked"])
+        self.assertEqual(created["record_status"], "锁定")
 
     def test_restore_existing_record_updates_feishu(self):
         handle_listener_event(self.store, self.parser, self.config, event_payload())
