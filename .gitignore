@@ -8,6 +8,9 @@ workflow-algorithms/
 scripts/
 docs/superpowers/
 
+# ACME HTTP-01 临时文件，证书仍放在宿主机 /etc/letsencrypt，不进仓库
+certbot/
+
 # Local secrets
 .env
 .env.*
